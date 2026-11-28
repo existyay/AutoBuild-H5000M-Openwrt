@@ -727,7 +727,13 @@ jobs:
       # zstd -1 because this runs on every build and the cache action compresses
       # again anyway; the goal is a fast archive, not a small one.
       - name: Pack the toolchain for the cache
-        if: success()
+        # Skip on a cache hit: the archive would be byte-identical (the key is
+        # immutable, and Save toolchain already skips an exact hit), so packing
+        # it only burns the 0.7-2.2 minutes measured on a warm run.  It still
+        # has to run when the key came from restore-keys: there the restored
+        # archive belongs to an older key, and Save needs today's archive to
+        # write today's exact key.
+        if: success() && steps.toolchain-restore.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p .toolchain-cache

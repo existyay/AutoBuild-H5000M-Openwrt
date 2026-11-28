@@ -92,7 +92,7 @@ gh run list --limit 10 \
 echo
 bold "-- 分支保护要求的检查（缺失/未过即为合并阻塞原因）--"
 rs_id=""
-# 按��目标=分支且确实带了 required_status_checks”来找规则集，不按名字找：
+# 按「目标=分支，且确实带了 required_status_checks」来找规则集，不按名字找：
 # 名字只是一个可改的字符串（这里曾经硬编码 `master-protection`），改名之后
 # 这整段会静默变成空列表 —— 而它恰好是“合并为什么被挡住”的答案来源。
 for id in $(gh api "repos/${REPO}/rulesets" --jq '.[] | select(.target=="branch") | .id' 2>/dev/null || true); do

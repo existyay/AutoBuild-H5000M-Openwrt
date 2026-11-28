@@ -374,6 +374,79 @@ run_with_timeout() {
 	fi
 }
 
+# Put the host tools on PATH, the way upstream's own Makefile does.
+#
+# Buildroot's top-level Makefile exports TARGET_PATH="$(STAGING_DIR_HOST)/bin:...",
+# which is how `make world` finds fwtool, mktplinkfw, padjffs2 and friends.  A
+# make run from a subdirectory does not inherit that: it gets whatever PATH the
+# caller had.
+#
+# That is the v1.4.1/v1.4.2 defect.  Build/append-metadata (image-commands.mk)
+# runs `echo <json> | fwtool -I - $@` with make's leading '-' prefix, which
+# ignores the failure, so:
+#
+#   bash: line 1: fwtool: command not found
+#
+# in the image step left the firmware built, correctly named and correctly
+# hashed — and without the metadata block the device's sysupgrade rejects with
+# "Image metadata not present".  Nothing else in the pipeline looked wrong.
+#
+# Prepending here is the cheap half of the fix: the image step then finds the
+# tool no matter which entry point invoked the build.
+stack_host_bin_path() {
+	local host_bin="${SRC}/staging_dir/host/bin"
+
+	[ -d "$host_bin" ] || return 0
+	case ":${PATH}:" in
+	*":${host_bin}:"*) return 0 ;;
+	esac
+	export PATH="${host_bin}:${PATH}"
+	return 0
+}
+
+# Make sure the host tools an image rule pipes through are actually there.
+#
+# The toolchain cache (build.yml, "Pack the toolchain for the cache") archives
+# build_dir/host and staging_dir/host but deliberately excludes nothing inside
+# them, so a restored tree can carry $(STAGING_DIR_HOST)/stamp/.fwtool_installed
+# — the stamp include/host-build.mk checks — while the installed binary is
+# missing or half-written.  make then considers fwtool built, skips it, and the
+# image rule's `echo <json> | fwtool -I - $@` dies with
+#
+#   bash: line 1: fwtool: command not found
+#
+# which make's leading '-' turns into a silently metadata-less image.  That is
+# not hypothetical: it is what v1.4.1 and v1.4.2 shipped.
+#
+# Rebuilding is cheap (a host package, seconds) and idempotent when the binary
+# is present, so this asks make for it on every build rather than trusting the
+# cache.  It runs before the compile so the failure cannot happen in the first
+# place; diagnose_missing_metadata keeps its own re-check for older trees.
+ensure_host_tool() {
+	local tool="$1"
+	local path="${SRC}/staging_dir/host/bin/${tool}"
+
+	[ -x "$path" ] && return 0
+
+	# No source tree yet (prepare-only/first run): nothing to build from.
+	[ -d "${SRC}/package" ] || return 0
+
+	warn "${path} is missing while the toolchain cache may carry its install stamp — rebuilding it"
+	if ! (cd "${SRC}" &&
+		run_with_timeout 600 make package/system/fwtool/host/compile V=s 2>&1 |
+		tail -n 20 | sed 's/^/    /'); then
+		warn "rebuilding ${tool} failed; images would lose their metadata"
+		return 1
+	fi
+
+	if [ -x "$path" ]; then
+		log "host tool rebuilt: ${path}"
+		return 0
+	fi
+	warn "${tool} is still absent after rebuilding it; images would lose their metadata"
+	return 1
+}
+
 # Copy the files selected by a find expression into one directory.
 #
 # Written as `find ... -exec cp -f {} "$dir/" \;` this forks one cp per file.
@@ -1324,7 +1397,7 @@ pin_clash_rs() {
 	fi
 
 	if [ ! -f "$mk" ]; then
-		# Not fatal on its own: the clone is gated on ENABLE_NIKKI_REPO /
+		# Not fatal on its own: the clone is gated on ENABLE_REPO_PACKAGES /
 		# ENABLE_NIKKI above, and a `warn` from clone_external already explains
 		# a failed clone.  But if the core is required for the image, a missing
 		# Makefile is a hard error.
@@ -3595,7 +3668,7 @@ verify_config() {
 # times per build.  Running the audit here means such a defect stops the build
 # in the configuration stage (minutes) rather than after a three-hour compile.
 audit_own_warnings() {
-	local line mk ours=0 upstream=0 baseline=0 arith=0
+	local mk ours=0 upstream=0 baseline=0 arith=0
 
 	# The arithmetic errors are counted separately: they come from our own
 	# mtime normalisation, and any occurrence means it silently did nothing.
@@ -3691,6 +3764,15 @@ prefetch_and_toolchain() {
 compile_firmware() {
 	cd "$SRC"
 
+	# Before anything else, make the image step able to find the host tools it
+	# pipes through — see stack_host_bin_path for the defect this closes.
+	stack_host_bin_path
+
+	# And make sure the one of them the image step cannot do without exists.
+	# A cache-restored stamp without the binary is what cost v1.4.1/v1.4.2 their
+	# installability, so this is checked before the build rather than after it.
+	ensure_host_tool fwtool
+
 	log "Compiling firmware with ${THREADS} jobs — this takes a while"
 
 	local start make_pid heartbeat_pid
@@ -3755,7 +3837,18 @@ compile_firmware() {
 	# `make ... | tee` the `$!` below would be tee's PID, so `wait` would return
 	# tee's status and a failed build would be reported as a successful one.
 	# With `> >(tee ...)` $! stays make's PID and `wait` sees the real status.
-	make -j"${THREADS}" \
+	#
+	# COMPILE_TIMEOUT is the one timeout this script declared and never applied.
+	# The compile is the stage with no natural end, and it was left to the
+	# workflow's `timeout-minutes: 350` — which budgets the whole job, not this
+	# step, so a hung compile burned it silently and the log simply stopped.
+	# `timeout --foreground` (as run_with_timeout uses) shares this script's
+	# process group — it has to, or the group-kill would take the script down
+	# with it — and it propagates the child's status, so the `wait` below still
+	# sees make's own result.  make itself is what gets signalled; a parallel
+	# compile still winding down is the runner's problem, which is why the
+	# message below says "was killed" rather than "stopped".
+	run_with_timeout "$COMPILE_TIMEOUT" make -j"${THREADS}" \
 		BUILD_LOG=1 BUILD_LOG_DIR="$BUILD_LOG_DIR" \
 		> >(tee -a "$LOG_FILE") 2>&1 &
 	make_pid=$!
@@ -3770,9 +3863,21 @@ compile_firmware() {
 	) &
 	heartbeat_pid=$!
 
-	if ! wait "$make_pid"; then
+	local make_rc=0
+	wait "$make_pid" || make_rc=$?
+
+	if [ "$make_rc" -ne 0 ]; then
 		kill "$heartbeat_pid" 2>/dev/null || true
 		report_build_failure
+		# 124 is timeout(1)'s "killed on the clock"; 137 is what it reports when
+		# the -k 30 grace expires and it has to SIGKILL.  Both would otherwise
+		# read as an ordinary compile error and send the reader looking for a
+		# failing package that does not exist.
+		case "$make_rc" in
+			124 | 137)
+				die "Firmware compilation exceeded COMPILE_TIMEOUT=${COMPILE_TIMEOUT}s and was killed — raise COMPILE_TIMEOUT, or look for the step that hung"
+				;;
+		esac
 		die "Firmware compilation failed"
 	fi
 
@@ -3974,26 +4079,46 @@ has_fwtool_metadata() {
 	[ "$(tail -c 16 "$image" | head -c 4 | tr -d '\000')" = "FWx0" ]
 }
 
-# The image rules hide themselves behind "@", and "| append-metadata" swallows its
-# own failure through make's "-" prefix, so a green log says nothing: v1.4.0 and
-# v1.4.2 are character-for-character identical around the image step, and only one
-# of them got the block.  This makes the step speak.  Everything else is already
-# built, so it costs a couple of minutes rather than a rebuild.
+# Regenerate the images so the failure says WHY, and do it from the top level.
+#
+# `make -C target/linux install` is the wrong entry point and was the reason the
+# first version of this diagnosed nothing: that directory does not include
+# buildroot's include/rules.mk, so it never sets TARGET_PATH (staging_dir/host/bin
+# etc.), and a make run from there inherits only the PATH it was given — which is
+# the very thing that was broken.
+#
+# `make install` from ${SRC} is upstream's own image entry point: it recurses into
+# target/linux with TARGET_PATH exported, so it regenerates the same images the
+# same way the failed run should have.
 diagnose_missing_metadata() {
-	local dump
+	local dump log_dir
 	dump="$(mktemp)"
 
+	# A rebuilt TWICE cache hides this: include/host-build.mk tracks the installed
+	# state as $(STAGING_DIR_HOST)/stamp/.fwtool_installed, and build.yml caches
+	# staging_dir/host — the stamp comes back, the binary may not.  On the
+	# affected run the package log recorded host-compile#0.06, i.e. 0.06 s
+	# against the ~10 s a real host build takes.  ensure_host_tool() does this
+	# before the build now; this second call covers trees seeded from a cache
+	# that predates it.
+	ensure_host_tool fwtool || true
+
 	log "the make variables that decide whether the block is appended:"
-	make -C "${SRC}/target/linux" -pn 2>/dev/null \
-		| grep -m6 -E '^(SUPPORTED_DEVICES|DEVICE_NAME|IMAGE_METADATA|DEFAULT_DEVICE_VARS)[[:space:]]*[:+?]?=' \
-		| sed 's/^/    /' >"$dump" || true
+	# -pn prints every variable including the device-scoped ones; the pattern is
+	# not anchored to column 0 because make's own export statements show up as
+	# "override SUPPORTED_DEVICES := ..." / "export SUPPORTED_DEVICES := ...".
+	make -C "${SRC}" -pn 2>/dev/null |
+		grep -m8 -E '(SUPPORTED_DEVICES|IMAGE_METADATA) *[:+?]?=' |
+		sed 's/^/    /' >"$dump" || true
 	cat "$dump"
 
-	log "the image step again, at V=s:"
-	# grep reads to EOF on purpose.  A early-exiting reader would SIGPIPE make,
+	log "the image step again, at V=s, from the top level:"
+	stack_host_bin_path
+	log_dir="${BUILD_LOG_DIR}"
+	# grep reads to EOF on purpose.  An early-exiting reader would SIGPIPE make,
 	# and under pipefail that kills the regeneration that this is here to do.
-	make -C "${SRC}/target/linux" install V=s 2>&1 \
-		| grep -E 'fwtool|metadata|METADATA|SUPPORTED_DEVICES|Image/Build/Profile|sysupgrade' >"$dump" || true
+	make -C "${SRC}" install V=s BUILD_LOG=1 BUILD_LOG_DIR="$log_dir" 2>&1 |
+		grep -E 'fwtool|append-metadata|SUPPORTED_DEVICES|Image/Build/Profile|sysupgrade|command not found' >"$dump" || true
 	local matched
 	matched="$(wc -l <"$dump")"
 	head -n 40 "$dump" | sed 's/^/    /'
@@ -4173,6 +4298,14 @@ collect_artifacts() {
 		diagnose_missing_metadata
 		local refreshed="${bin_dir}/$(basename "$image")"
 		[ -f "$refreshed" ] && cp -f "$refreshed" "$image"
+		# The regeneration above is the fix, not only the diagnosis: it runs
+		# with staging_dir/host/bin on PATH, which is what the original
+		# `make world` failed to do.  Say so loudly and let the checks below
+		# arbitrate — dying here regardless of the outcome would throw away a
+		# good image and hide whether the fix worked.
+		if has_fwtool_metadata "$image"; then
+			warn "the REGENERATED image does carry fwtool metadata — the metadata was lost during 'make world', not by the device or the download"
+		fi
 	fi
 	verify_sysupgrade_metadata "$image"
 
