@@ -538,10 +538,30 @@ check_clash_rs_pin() {
 	tag="$(basename "$want_url")"
 	log "本仓库钉住：$tag"
 
-	if ! curl_retry "$API/repos/CHKayanami/clash-rs/releases/tags/$tag" -o "$WORK/clash-rs-$tag.json"; then
-		drift "clash-rs 的 release ${tag} 已经取不到 —— 资产可能被撤下，pin_clash_rs 会 404。"
+	# 这一步必须走 api_get，不能用 curl_retry：后者带 -f，于是 **403 配额耗尽**
+	# 与 **404 release 被撤下**都会被压成"curl 失败"，而下面的 drift 文案把它
+	# 读成"资产被撤下，pin_clash_rs 会 404"。实测踩过：CI runner 的共享出口 IP
+	# 把未认证的 60 次/小时用光，脚本就报出一条不存在的上游漂移（本机复现：
+	# 未认证 403、带 token 200、release 与五个资产都在）。配额是环境问题，
+	# 报成漂移会让人去改本来正确的 pin —— 而这条检查的全部价值就在于
+	# "漂移"和"没能验证"必须能被区分开。
+	local status
+	status="$(api_status "repos/CHKayanami/clash-rs/releases/tags/$tag" "$WORK/clash-rs-$tag.json")"
+	case "$status" in
+	200) : ;;
+	404)
+		drift "clash-rs 的 release ${tag} 已经取不到（HTTP 404）—— 资产已被撤下，pin_clash_rs 会 404。"
 		return 0
-	fi
+		;;
+	403)
+		unverified "查不到 clash-rs ${tag} 的 release（HTTP 403：GitHub API 配额耗尽）。这不是上游漂移；带上 GITHUB_TOKEN / GH_TOKEN 再跑。"
+		return 0
+		;;
+	*)
+		unverified "查不到 clash-rs ${tag} 的 release（HTTP ${status:-无响应}）—— 环境问题，不是漂移。"
+		return 0
+		;;
+	esac
 
 	# 资产名 → 本仓库写死的哈希。映射来自 clash-rs/Makefile 的 CLASH_TARGET。
 	local pairs="" spec h
