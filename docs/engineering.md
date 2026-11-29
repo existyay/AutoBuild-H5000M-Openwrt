@@ -57,8 +57,8 @@
 ```sh
 OPENWRT_REPO_URL=https://github.com/openwrt/openwrt.git
 OPENWRT_REPO_BRANCH=main
-OPENWRT_PINNED_REVISION=${OPENWRT_PINNED_REVISION:-9f5cd5e03c7a996ec07535b1d096e0a376f77e99}
-OPENWRT_PINNED_SNAPSHOT=${OPENWRT_PINNED_SNAPSHOT:-r0-9f5cd5e}
+OPENWRT_PINNED_REVISION=${OPENWRT_PINNED_REVISION:-7e7770d865450d7d4124e4599eefae9231ca62e1}
+OPENWRT_PINNED_SNAPSHOT=${OPENWRT_PINNED_SNAPSHOT:-r0-7e7770d}
 OPENWRT_TRACK=latest          # latest 跟随分支头；pinned 复现指定 revision
 OPENWRT_TARGET=mediatek
 OPENWRT_SUBTARGET=filogic
@@ -2878,9 +2878,11 @@ build 树与 stamp 都在 **hostpkg** 一侧；只有 `Host/Install` 的目标 `
 
 ```
 sysupgrade metadata: 238-byte JSON in a 262-byte fwtool block,
-  version {'revision': 'r0-9f5cd5e', 'board': 'hiveton_h5000m'},
+  version {'revision': 'r0-7e7770d', 'board': 'hiveton_h5000m'},
   devices ['hiveton,h5000m']
 ```
+
+这条在新 pin `7e7770d8` 上复现过（run 46253681804），不是 9f5cd5e0 的一次性产物。
 
 发出去的 v1.4.2 sysupgrade 从 41011200 变成 **41011462** 字节，差 262 就是那块元数据；
 下载回来解出的 JSON 里 `supported_devices: ["hiveton,h5000m"]`。
