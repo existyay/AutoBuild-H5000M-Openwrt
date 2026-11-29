@@ -13,14 +13,32 @@ CONF=h5000m_accel
 
 log() { logger -t h5000m-accel "$@" 2>/dev/null || true; }
 
-# uci_value <config> <path> <want> -- 1 if the stored value is <want>.
+# uci_value <config> <path...> <want> -- 1 if the stored value is <want>.
 #
 # `uci -q batch` hides the error text but keeps the exit status, and the batch
 # still exits 0 when a single `set` inside it is rejected (an undefined section,
 # a read-only overlay).  Nothing in the batch tells us, so the only way to know
 # the write landed is to read it back.
+#
+# The path is every argument between the config and the wanted value, joined with
+# '.', because an anonymous section is addressed as `@defaults[0]` and its
+# options sit behind it: `firewall @defaults[0] flow_offloading` is three words
+# for one path.  Reading it as "<config> <path> <want>" made the segment the path
+# and the option the wanted value, so every firewall read-back compared
+# 'flow_offloading' against '1' — it failed even though the write had landed,
+# and the apply reported a failure on every single boot.
 uci_value() {
-	[ "$(uci -q get "$1.$2" 2>/dev/null)" = "$3" ]
+	local conf="$1" want path="" last
+	[ "$#" -ge 3 ] || return 1
+	# POSIX has no `${!#}`; take the last argument with a loop.
+	for last in "$@"; do :; done
+	want="$last"
+	shift
+	while [ "$#" -gt 1 ]; do
+		path="${path:+${path}.}$1"
+		shift
+	done
+	[ "$(uci -q get "${conf}.${path}" 2>/dev/null)" = "$want" ]
 }
 
 # eBPF proxy fast path (Nikki-RS / clash-rs).
