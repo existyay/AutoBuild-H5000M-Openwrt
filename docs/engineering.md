@@ -2791,9 +2791,11 @@ Image check failed.
 $(_host_target)host-compile: $(HOST_STAMP_BUILT) $(HOST_STAMP_INSTALLED)
 ```
 
-工具链缓存归档同时包含 `build_dir/host` 与 `staging_dir/host`。当 stamp 归档了、
-二进制没归档（或反之），make 看到 stamp 比所有依赖都新，就认为"已是最新"，
-`Host/Install` 再也不会执行。run 46213542784 的日志正是这样：
+工具链缓存归档 `build_dir/host` 与 `staging_dir/host`，16 GB 的构建缓存归档
+`build_dir/hostpkg` 与 `staging_dir/hostpkg`（`build.yml` 里两处 `dirs=` 各有各自的
+理由：`build_dir/host` 里有 rust 的源码树，所以它只进工具链缓存而不进构建缓存）。
+当 stamp 归档了、二进制没归档（或反之），make 看到 stamp 比所有依赖都新，就认为
+"已是最新"，`Host/Install` 再也不会执行。run 46213542784 的日志正是这样：
 
 ```
 make[2]: Entering directory '/o/openwrt/package/system/fwtool'
@@ -2808,7 +2810,7 @@ time: package/system/fwtool/host-compile#0.03#0.01#0.05
 | 层 | 位置 | 作用 |
 | --- | --- | --- |
 | 让 PATH 找得到 host 工具 | `scripts/local-build.sh` 的 `stack_host_bin_path()` | 顶层 `Makefile` 会把 `staging_dir/host/bin` 前置进 PATH，但 `make -C target/linux` 不经过它 |
-| 编译前确认二进制存在 | `ensure_host_tool fwtool` | 缺失时先从 `build_dir/host/fwtool-*/` 直接装回去（`Host/Install` 本来就是这个动作），不行再删掉过期的 `.fwtool_installed`，`make … host/compile FORCE_HOST_INSTALL=1` 兜底；仍失败就 `die`，不让三小时的构建产出不可刷的镜像 |
+| 编译前确认二进制存在 | `ensure_host_tool fwtool` | 缺失时先从 `build_dir/{host,hostpkg}/fwtool-*/` 直接装回去（`Host/Install` 本来就是这个动作），不行再删掉过期的 `.fwtool_installed`，`make … host/compile FORCE_HOST_INSTALL=1` 兜底；仍失败就 `die`，不让三小时的构建产出不可刷的镜像 |
 | 产物断言 | `verify_sysupgrade_metadata()` | 按 trailer 解析，校验 `metadata_version`、`supported_devices` 非空并与 `profiles.json` 对齐 |
 | 诊断兜底 | `diagnose_missing_metadata()` | 断言失败时重跑 `make install V=s` 并把 `fwtool` / `SUPPORTED_DEVICES` 相关的行打进日志 |
 
@@ -2817,6 +2819,22 @@ run 46216486355 用 `make <subdir>/host/clean <subdir>/host/compile` 时，第�
 被 subdir 机制解析成了包自身普通的 `clean`（删的是 `build_dir/target-…/fwtool-…`
 与 target 侧的 stamp），第二个直接满足 `.host-compile` 的两个 stamp —— 0.04 秒，
 `Host/Install` 从未执行。**两个 goal 一起给在 OpenWrt 的 subdir 机制下是不可靠的。**
+
+还要注意这两个目录到底是哪一个：`fwtool` 的 Makefile 里写着
+`HOST_BUILD_PREFIX:=$(STAGING_DIR_HOST)`，看起来该是 `staging_dir/host`，但实际
+stamp 与构建树都落在 **hostpkg** 那一对里（`staging_dir/hostpkg/stamp/.fwtool_installed`、
+`build_dir/hostpkg/fwtool-2025.10.03~04cd252e`）—— 因为该包同时有 target 变体，
+`IS_PACKAGE_BUILD` 为 1。硬编码任何一边都是前两次失败的同一个病根，所以两个根都搜。
+
+修完的实测（run 46220429635）：
+
+```
+[warn] /o/openwrt/staging_dir/host/bin/fwtool is missing while the toolchain cache may carry its install stamp — rebuilding it
+[h5000m] removed stale install stamp(s): /o/openwrt/staging_dir/hostpkg/stamp/.fwtool_installed /o/openwrt/staging_dir/target-aarch64_cortex-a53_musl/stamp/.fwtool_installed
+    install -m0755 /o/openwrt/build_dir/hostpkg/fwtool-2025.10.03~04cd252e/fwtool /o/openwrt/staging_dir/host/bin/
+[h5000m] host tool rebuilt: /o/openwrt/staging_dir/host/bin/fwtool
+sysupgrade metadata: 238-byte JSON in a 262-byte fwtool block, devices ['hiveton,h5000m']
+```
 
 ### 格式（排查旧镜像时用得上）
 
@@ -2832,7 +2850,38 @@ run 46216486355 用 `make <subdir>/host/clean <subdir>/host/compile` 时，第�
 | `size` | 4 | 8 + json_len + 16 |
 
 块尾 `size` 字段给出整块长度（v1.4.0 是 262 = 8 + 238 + 16），所以从文件末尾往前
-读 16 字节找 `FWx0` 就够了 —— `has_fwtool_metadata()` 就是这么做的。
+读 16 字节找 `FWx0` 就够了 —— `has_fwtool_metadata()` 就是这么做的。注意 trailer 里
+`type` 是**小端** u32（`1` = `FWIMAGE_INFO`），但它是单个字节，按 `tail[8]` 读就与
+字节序无关，`verify_sysupgrade_metadata()` 正是这么读的。
+
+### 实际落在哪：hostpkg，不是 host
+
+fix 上线后第一次跑（run 46220429635）打出来的真路径是：
+
+```
+removed stale install stamp(s): /o/openwrt/staging_dir/hostpkg/stamp/.fwtool_installed \
+                                /o/openwrt/staging_dir/target-aarch64_cortex-a53_musl/stamp/.fwtool_installed
+    install -m0755 /o/openwrt/build_dir/hostpkg/fwtool-2025.10.03~04cd252e/fwtool \
+                   /o/openwrt/staging_dir/host/bin/
+```
+
+也就是说 `package/system/fwtool/Makefile` 里那句 `HOST_BUILD_PREFIX:=$(STAGING_DIR_HOST)`
+读起来像 `staging_dir/host`，但因为这个包同时有 target 变体，`IS_PACKAGE_BUILD` 为 1，
+build 树与 stamp 都在 **hostpkg** 一侧；只有 `Host/Install` 的目标 `bin/` 是
+`staging_dir/host/bin`。所以搜索要两个根都看，钉死任一个都会重演前两次的失败。
+
+### 验证
+
+同一次构建的结尾：
+
+```
+sysupgrade metadata: 238-byte JSON in a 262-byte fwtool block,
+  version {'revision': 'r0-e50f7f9', 'board': 'hiveton_h5000m'},
+  devices ['hiveton,h5000m']
+```
+
+发出去的 v1.4.2 sysupgrade 从 41011200 变成 **41011462** 字节，差 262 就是那块元数据；
+下载回来解出的 JSON 里 `supported_devices: ["hiveton,h5000m"]`。
 
 ### 教训
 
