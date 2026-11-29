@@ -1056,8 +1056,13 @@ jobs:
             "verify-apk-repo.sh checks the Nikki-RS front-end"
           want scripts/verify-apk-repo.sh 'clash-rs' \
             "verify-apk-repo.sh checks the clash-rs core"
-          want .github/workflows/build.yml 'require_core luci-app-nikki-rs   clash-rs' \
-            "build.yml requires clash-rs under the front-end"
+          # The requirement lives in configs/apk-repo-manifest.sh now that the
+          # two inline copies are collapsed; build.yml loops over that array.
+          # Asserting the array is what keeps this assertion meaningful.
+          want configs/apk-repo-manifest.sh 'luci-app-nikki-rs]="nikki-rs clash-rs"' \
+            "the manifest requires clash-rs under the Nikki-RS front-end"
+          want .github/workflows/build.yml 'REQUIRED_CORES' \
+            "build.yml requires the cores the manifest declares"
 
           # The eBPF kernel half, and the TC modules it rides on.
           want scripts/local-build.sh 'ENABLE_EBPF_PROXY_KERNEL' \
@@ -1081,8 +1086,10 @@ jobs:
             "build.yml asserts BTF survived into the kernel config"
           want scripts/local-build.sh 'kmod-veth' \
             "local-build.sh installs kmod-veth (the eBPF link pair)"
-          want scripts/verify-apk-repo.sh 'kmod-veth' \
-            "verify-apk-repo.sh checks kmod-veth"
+          want configs/apk-repo-manifest.sh 'kmod-veth' \
+            "the manifest lists kmod-veth among the kernel modules"
+          want scripts/verify-apk-repo.sh 'apk-repo-manifest\.sh' \
+            "verify-apk-repo.sh reads the manifest instead of its own copy"
           want configs/h5000m.config 'ENABLE_EBPF_PROXY_KERNEL' \
             "h5000m.config documents the eBPF switch"
 
