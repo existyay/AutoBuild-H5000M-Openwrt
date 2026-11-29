@@ -71,8 +71,12 @@ configure_wireless() {
 	for iface in $(uci -q show wireless | sed -n 's/^\(wireless\.[^.]*\)=wifi-iface$/\1/p'); do
 		[ "$(uci -q get "${iface}.mode")" = 'ap' ] || continue
 		ssid="$(uci -q get "${iface}.ssid" 2>/dev/null || true)"
+		# `H5000M_WIFI_SSID` belongs in the default set: it is written by this
+		# very script, so a box that already got the defaults must not be
+		# mistaken for "the owner configured wireless" — that would make the
+		# second run bail out and, after a marker loss, leave the radios off.
 		case "$ssid" in
-			'' | OpenWrt | openwrt) configured=1 ;;
+			'' | OpenWrt | openwrt | "${H5000M_WIFI_SSID}") configured=1 ;;
 			*) custom=1 ;;
 		esac
 	done
@@ -91,13 +95,19 @@ configure_wireless() {
 		# explains why the radar-free pair is 1 and 149, and why the 5 GHz
 		# width that fits on 149 is 80 MHz rather than 160.
 		case "$band" in
-			2g)
+			2g | 11g | bg)
 				uci -q set "${radio}.channel=${H5000M_WIFI_CHANNEL_2G}"
 				uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_2G}"
 				;;
-			5g)
+			5g | 11a | a)
 				uci -q set "${radio}.channel=${H5000M_WIFI_CHANNEL_5G}"
 				uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_5G}"
+				;;
+			*)
+				# Not silent on purpose: an unexpected band means this radio keeps
+				# the upstream default channel 36 and pays a 60 s DFS CAC on every
+				# boot — the very thing this block exists to prevent.  Say so.
+				log "radio ${radio#wireless.} reports band '${band}'; no default channel applied"
 				;;
 		esac
 	done
@@ -108,16 +118,27 @@ configure_wireless() {
 		# does not know that hostapd option and rejects the whole AP config.
 		uci -q delete "${iface}.bss_transition"
 		uci -q set "${iface}.ssid=${H5000M_WIFI_SSID}"
-		uci -q set "${iface}.encryption=${H5000M_WIFI_ENCRYPTION}"
 
 		# An open network has no key and no management-frame protection: leaving
 		# an empty `key` option behind, or asking for PMF on an unencrypted
 		# interface, makes hostapd reject the whole AP configuration rather than
 		# simply ignoring the extra options.
+		#
+		# The encryption mode has to be decided here rather than set
+		# unconditionally above: a PSK mode with no key is not an open network,
+		# it is a config hostapd refuses outright — no SSID, only log noise.  The
+		# build lets `H5000M_WIFI_ENCRYPTION=psk2 H5000M_WIFI_KEY=` through (the
+		# fallbacks allow it), so this is a reachable state, and the only sane
+		# reading of it is "they meant an open network".
 		if [ "${H5000M_WIFI_ENCRYPTION}" = 'none' ] || [ -z "${H5000M_WIFI_KEY}" ]; then
+			if [ "${H5000M_WIFI_ENCRYPTION}" != 'none' ]; then
+				log "${H5000M_WIFI_ENCRYPTION} requested without a key; serving an open network instead"
+			fi
+			uci -q set "${iface}.encryption=none"
 			uci -q delete "${iface}.key"
 			uci -q delete "${iface}.ieee80211w"
 		else
+			uci -q set "${iface}.encryption=${H5000M_WIFI_ENCRYPTION}"
 			uci -q set "${iface}.key=${H5000M_WIFI_KEY}"
 			uci -q set "${iface}.ieee80211w=1"
 		fi
@@ -125,8 +146,36 @@ configure_wireless() {
 		uci -q set "${iface}.disabled=0"
 	done
 
-	uci -q commit wireless
+	# Commit, then prove it landed.  `uci -q` hides the error text but keeps the
+	# exit status, and a read-only overlay (or a full filesystem) makes the write
+	# fail — in which case returning 0 would burn the marker and this box would
+	# never get the defaults it was flashed for.  Verify one representative value
+	# instead of trusting the writer.
+	if ! uci -q commit wireless; then
+		log "could not commit /etc/config/wireless; the defaults were not applied"
+		return 1
+	fi
+	for iface in $(uci -q show wireless | sed -n 's/^\(wireless\.[^.]*\)=wifi-iface$/\1/p'); do
+		[ "$(uci -q get "${iface}.mode")" = 'ap' ] || continue
+		applied="$(uci -q get "${iface}.ssid" 2>/dev/null || true)"
+		if [ "${applied}" != "${H5000M_WIFI_SSID}" ]; then
+			log "readback mismatch on ${iface}.ssid (want ${H5000M_WIFI_SSID}, got ${applied}); the defaults were not applied"
+			return 1
+		fi
+		break
+	done
 	log "wireless enabled: ssid=${H5000M_WIFI_SSID} country=${H5000M_WIFI_COUNTRY} ch2g=${H5000M_WIFI_CHANNEL_2G} ch5g=${H5000M_WIFI_CHANNEL_5G}"
+	# Nudge netifd to re-read what was just committed, without a `wifi reload`.
+	#
+	# On the hotplug path this hook runs *after* 10-wifi-detect has already
+	# generated /etc/config/wireless and issued its own retry, so hostapd may be
+	# starting with the pre-default config.  `wifi reload` would restart wpad and
+	# replay this very `add` event (see the hook's header), so it is the wrong
+	# tool; `retry` is what upstream's 10-wifi-detect itself uses and it only
+	# re-runs setup for devices that are not up.  On the uci-defaults path
+	# netifd may not be running yet — that failure is ignored on purpose, the
+	# committed config is what wpad reads at S19wpad.
+	ubus -S call network.wireless retry >/dev/null 2>&1 || true
 	return 0
 }
 
@@ -156,7 +205,22 @@ configure_offload() {
 
 	uci -q set "firewall.@defaults[0].flow_offloading=${H5000M_FLOW_OFFLOAD}"
 	uci -q set "firewall.@defaults[0].flow_offloading_hw=${H5000M_FLOW_OFFLOAD_HW}"
-	uci -q commit firewall
+	if ! uci -q commit firewall; then
+		log "could not commit /etc/config/firewall; flow offload was not enabled"
+		return 1
+	fi
+	# The same readback discipline as configure_wireless: a commit that "worked"
+	# while the value did not land would leave the marker behind and the feature
+	# off for ever.
+	for knob in flow_offloading:"${H5000M_FLOW_OFFLOAD}" flow_offloading_hw:"${H5000M_FLOW_OFFLOAD_HW}"; do
+		key="${knob%%:*}"
+		want="${knob##*:}"
+		got="$(uci -q get "firewall.@defaults[0].${key}" 2>/dev/null || true)"
+		if [ "${got}" != "${want}" ]; then
+			log "readback mismatch on ${key} (want ${want}, got ${got}); flow offload was not enabled"
+			return 1
+		fi
+	done
 	log "flow offload: software=${H5000M_FLOW_OFFLOAD} hardware=${H5000M_FLOW_OFFLOAD_HW}"
 	return 0
 }
@@ -167,15 +231,15 @@ main() {
 	# passes no-ops when there is nothing to do or the owner has changed things.
 	if [ ! -e "$MARKER_WIFI" ]; then
 		if configure_wireless; then
-			touch "$MARKER_WIFI"
-			chmod 0600 "$MARKER_WIFI"
+			# Only a marker that is really there counts; on a read-only /etc the
+			# touch fails and chmod would then print into the boot log.
+			touch "$MARKER_WIFI" && chmod 0600 "$MARKER_WIFI"
 		fi
 	fi
 
 	if [ ! -e "$MARKER_OFFLOAD" ]; then
 		if configure_offload; then
-			touch "$MARKER_OFFLOAD"
-			chmod 0600 "$MARKER_OFFLOAD"
+			touch "$MARKER_OFFLOAD" && chmod 0600 "$MARKER_OFFLOAD"
 		fi
 	fi
 
