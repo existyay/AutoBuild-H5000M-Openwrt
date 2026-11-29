@@ -2283,6 +2283,14 @@ verify_cached_sources() {
 ensure_frontend_cores() {
 	local spec mk cores
 
+	# A third list of "front-end -> core", and the only one that has to exist:
+	# the other two (configs/apk-repo-manifest.sh, and the CI step that reads it)
+	# check the *built repository*, which is too late — by then the app is
+	# already packaged without a core.  This one rewrites the upstream Makefile
+	# before packaging, so it is keyed by the clone directory and carries the
+	# `+` prefix LUCI_DEPENDS needs.  Keep the sets in sync by hand; the
+	# coincidence is unavoidable, the silence would not be: the publish gate
+	# fails the build if a front-end resolves without its core.
 	# "<directory>/<package>|+deps to add"
 	for spec in \
 		"luci-app-ssr-plus/luci-app-ssr-plus|+xray-core +mihomo +coreutils-timeout" \
