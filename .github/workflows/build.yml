@@ -861,7 +861,12 @@ jobs:
             for d in "${dirs[@]}"; do [ -e "$d" ] && keep+=("$d"); done
             [ "${#keep[@]}" -gt 0 ] || { echo "::warning::nothing to cache"; exit 0; }
             echo "packing: ${keep[*]}"
-            tar -I 'zstd -1' -cf ../.buildcache/build-cache.tar.zst "${keep[@]}"
+            # -T0: one thread per core.  Level 1 is already the fast setting,
+            # but it is single-threaded, and packing 16 GB that way was the
+            # slowest step of the whole job (732 s on run 46230079138, against
+            # 567 s to *download* the same bytes over the network).  The runner
+            # has 4 vCPUs and nothing else to do during this step.
+            tar -I 'zstd -1 -T0' -cf ../.buildcache/build-cache.tar.zst "${keep[@]}"
           )
           size="$(du -h .buildcache/build-cache.tar.zst | cut -f1)"
           echo "packed ${size}"
