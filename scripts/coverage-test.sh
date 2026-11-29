@@ -25,6 +25,14 @@ ONLY_PROFILE="${2:-}"
 SOURCE_DIR="${SOURCE_DIR:-openwrt}"
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-artifacts-coverage}"
 
+case "$PROFILE_SET" in
+	quick | full) : ;;
+	*)
+		printf '\033[1;31munknown profile set "%s"\033[0m — use quick or full\n' "$PROFILE_SET" >&2
+		exit 2
+		;;
+esac
+
 export SOURCE_DIR ARTIFACTS_DIR
 
 pass=0
@@ -99,6 +107,14 @@ run_profile default env
 run_profile mt5700m env ENABLE_WWAND=false ENABLE_MT5700M=true
 run_profile minimal env ENABLE_UPNP=false ENABLE_ADBLOCK=false ENABLE_FANCONTROL=false ENABLE_NETMODE=false
 run_profile all-optional env ENABLE_DOCKERMAN=true ENABLE_NIKKI=true ENABLE_EBPF_PROXY_KERNEL=true ENABLE_OPENCLASH=true ENABLE_MOSDNS=true ENABLE_HOMEPROXY=true ENABLE_ADGUARDHOME=true ENABLE_ADBLOCK=true
+# `ENABLE_REPO_PACKAGES=false` has to be here, not only in `full`.  It is the
+# one switch that changes what the emit lists write for the whole proxy
+# front-end family (every one of them flips from =m to =n), so it is the switch
+# most likely to expose a "we force this symbol back on" line that forgot to
+# check it — which is exactly what happened: build run 46200856747, whose only
+# non-default input was `build_repo=false`, died on 17 `.config and defconfig
+# disagree` lines.  `--config-only` makes this profile as cheap as the rest.
+run_profile no-repo-packages env ENABLE_REPO_PACKAGES=false
 
 if [ "$PROFILE_SET" = "full" ]; then
 	run_profile services env ENABLE_DOCKERMAN=true ENABLE_ADGUARDHOME=true
@@ -112,10 +128,6 @@ if [ "$PROFILE_SET" = "full" ]; then
 	run_profile no-ebpf-kernel env ENABLE_EBPF_PROXY_KERNEL=false
 	run_profile no-dialer env ENABLE_WWAND=false ENABLE_MT5700M=false
 	run_profile no-argon env ENABLE_THEME_ARGON=false
-	# `ENABLE_REPO_PACKAGES=false` was never exercised, although it is the switch
-	# that keeps the three proxy trees out of package/ — a config that only works
-	# with them present would not be noticed until a user turned them off.
-	run_profile no-repo-packages env ENABLE_REPO_PACKAGES=false
 	# Same for the easymesh feed (IPTV block in the config) and the optional
 	# passwall/nikki/hijpass trees: both are off in the `minimal` profile but
 	# that profile also drops upnp/adblock/fancontrol, so the off-path of the
@@ -125,6 +137,15 @@ fi
 
 printf '\n\033[1m== coverage summary ==\033[0m\n'
 printf '  passed: %s\n  failed: %s\n' "$pass" "$fail"
+
+# A mistyped profile name used to reach here with pass=0 fail=0 and print "all
+# profiles produced a valid configuration", i.e. a green CI run that tested
+# nothing.  Zero profiles is a failure, not a pass.
+if [ $((pass + fail)) -eq 0 ]; then
+	printf '\033[1;31mno profile ran\033[0m (set=%s, only=%s) — refusing to report success\n' \
+		"$PROFILE_SET" "${ONLY_PROFILE:-<none>}" >&2
+	exit 2
+fi
 
 if [ "$fail" -gt 0 ]; then
 	printf '  failing profiles: %s\n' "${failed_profiles[*]}"

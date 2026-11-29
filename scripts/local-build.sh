@@ -420,7 +420,7 @@ stack_host_bin_path() {
 
 	[ -d "$host_bin" ] || return 0
 	case ":${PATH}:" in
-	*":${host_bin}:"*) return 0 ;;
+		*":${host_bin}:"*) return 0 ;;
 	esac
 	export PATH="${host_bin}:${PATH}"
 	return 0
@@ -2404,8 +2404,8 @@ install_nftables_patches() {
 	#
 	# Whether upstream keeps a patches/ directory says nothing about whether OUR
 	# patches should be installed.  The real precondition is the package itself.
-	[ -f "${dir%/patches}/Makefile" ] \
-		|| die "no nftables package at ${dir%/patches}; the fullcone patches cannot be installed"
+	[ -f "${dir%/patches}/Makefile" ] ||
+		die "no nftables package at ${dir%/patches}; the fullcone patches cannot be installed"
 	mkdir -p "$dir" "$libdir" "$fwdir"
 
 	# One layer's patches, copied into the directory the build reads them from.
@@ -2421,8 +2421,8 @@ install_nftables_patches() {
 			n=$((n + 1))
 		done
 		shopt -u nullglob
-		[ "$n" -gt 0 ] \
-			|| die "no ${name} patch in ${ROOT_DIR}/${src}; refusing to build a firmware without fullcone"
+		[ "$n" -gt 0 ] ||
+			die "no ${name} patch in ${ROOT_DIR}/${src}; refusing to build a firmware without fullcone"
 	}
 
 	# firewall4 is the layer that actually emits the rules.  Without it nft knows
@@ -2650,7 +2650,7 @@ canonicalise_config() {
 	tmp="$(mktemp -d)"
 	cp "$SRC/.config" "$tmp/.config"
 	# shellcheck disable=SC2016 # the redirection is kconfig.pl's own selector
-	if ! ( cd "$SRC" && ./scripts/config/conf --defconfig="$tmp/.config" -w "$tmp/.config" Config.in >/dev/null 2>&1 ); then
+	if ! (cd "$SRC" && ./scripts/config/conf --defconfig="$tmp/.config" -w "$tmp/.config" Config.in >/dev/null 2>&1); then
 		rm -rf "$tmp"
 		die "conf --defconfig failed while checking .config for consistency"
 	fi
@@ -2660,12 +2660,12 @@ canonicalise_config() {
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
 		case "$line" in
-		"# CONFIG_"*" is not set")
-			sym="${line#\# }"
-			sym="${sym% is not set}"
-			;;
-		CONFIG_*=*) sym="${line%%=*}" ;;
-		*) sym="" ;;
+			"# CONFIG_"*" is not set")
+				sym="${line#\# }"
+				sym="${sym% is not set}"
+				;;
+			CONFIG_*=*) sym="${line%%=*}" ;;
+			*) sym="" ;;
 		esac
 
 		# A symbol whose value comes from probing the host cannot be "wrong"
@@ -2684,12 +2684,12 @@ canonicalise_config() {
 		fi
 
 		case "$line" in
-		"# CONFIG_"*" is not set")
-			if ! grep -q "^${sym}=" "$SRC/.config"; then
-				printf '%s\n' "$line" >>"$SRC/.config"
-				continue
-			fi
-			;;
+			"# CONFIG_"*" is not set")
+				if ! grep -q "^${sym}=" "$SRC/.config"; then
+					printf '%s\n' "$line" >>"$SRC/.config"
+					continue
+				fi
+				;;
 		esac
 		warn ".config and defconfig disagree about: ${line}"
 		conflicts=$((conflicts + 1))
@@ -2702,7 +2702,7 @@ canonicalise_config() {
 	# here fails the build instead of printing a warning for the next two hours.
 	tmp="$(mktemp -d)"
 	cp "$SRC/.config" "$tmp/.config"
-	if ! ( cd "$SRC" && ./scripts/config/conf --defconfig="$tmp/.config" -w "$tmp/.config" Config.in >/dev/null 2>&1 ); then
+	if ! (cd "$SRC" && ./scripts/config/conf --defconfig="$tmp/.config" -w "$tmp/.config" Config.in >/dev/null 2>&1); then
 		rm -rf "$tmp"
 		die "conf --defconfig failed while re-checking .config"
 	fi
@@ -3425,7 +3425,22 @@ configure_build() {
 	# front-end installed with no backend, which is the one combination that
 	# helps nobody.  Forced back to =m after the final defconfig, the same way
 	# the feed and ccache symbols above are.
-	config_set_symbol "CONFIG_PACKAGE_luci-app-ssr-plus" "m"
+	#
+	# ONLY when the repository is actually being built.  With
+	# ENABLE_REPO_PACKAGES=false every front-end is emitted as =n, and forcing
+	# this one back to =m makes kconfig resolve its runtime DEPENDS
+	# (`+xray-core +mihomo +coreutils-timeout`, injected by
+	# ensure_frontend_cores) to =m as well — 17 symbols that the emit lists had
+	# just written as =n.  canonicalise_config then reports every one of them:
+	#
+	#   .config and defconfig disagree about: CONFIG_PACKAGE_xray-core=m
+	#   … 17 .config value(s) disagree with defconfig
+	#
+	# Measured on run 46200856747, whose only non-default input was
+	# build_repo=false.  The guard is what makes that combination buildable.
+	if is_true "$ENABLE_REPO_PACKAGES"; then
+		config_set_symbol "CONFIG_PACKAGE_luci-app-ssr-plus" "m"
+	fi
 
 	# Last write wins nowhere: everything below only removes a duplicate
 	# spelling or adds symbols this config never mentioned, so the values set
@@ -3529,7 +3544,7 @@ diagnose_missing_package() {
 			found="$dir"
 			break
 		fi
-	done <<< "$dirs"
+	done <<<"$dirs"
 
 	if [ -n "$found" ]; then
 		warn "  ${pkg}: in tmp/.packageinfo as ${found} but missing from tmp/.config-package.in — package-metadata dropped it"
