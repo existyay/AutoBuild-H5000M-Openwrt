@@ -1,0 +1,36 @@
+# yamllint — the project's YAML conventions.
+#
+# Why this file exists: without it, every tool falls back to yamllint's stock
+# 80-column limit and reports ~240 "line too long" hits on
+# .github/workflows/build.yml (the longest line is 391 characters — a shell
+# `echo` inside a `run:` block).  None of those lines is an accident, and no CI
+# gate runs yamllint, so the stock limit produced a wall of findings that had to
+# be re-explained on every review while hiding the findings that matter.
+#
+# So the convention is declared here instead of argued about: workflow YAML is
+# read as one shell program per `run:` block, and breaking a 200-character
+# `echo` across lines to satisfy a column count makes it harder to grep.  The
+# limit is set to what the file actually contains rather than disabled
+# outright, so a genuinely runaway line still gets flagged.
+extends: default
+
+rules:
+  line-length:
+    max: 400
+    allow-non-breakable-words: true
+    allow-non-breakable-inline-mappings: true
+  # Workflow files legitimately use `on:` as a key (GitHub's schema), which the
+  # stock config reads as a truthy value.
+  truthy:
+    allowed-values: ['true', 'false', 'on']
+  # `run: |` blocks are shell, not YAML scalars: comments and blank lines inside
+  # them are the script's, and trailing spaces are the script's business.
+  comments-indentation: disable
+  empty-lines: disable
+  # The project writes pinned action versions as `uses: … # v2.0.0` — one space,
+  # no alignment column.  Demanding two would rewrite 13 existing calls.
+  comments:
+    min-spaces-from-content: 1
+  # GitHub's schema starts at `on:`, and adding `---` to 13 files would churn
+  # them for no reader's benefit.
+  document-start: disable
