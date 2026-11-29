@@ -466,8 +466,17 @@ ensure_host_tool() {
 	#
 	# and the toolchain cache archives build_dir/host together with
 	# staging_dir/host, so when only the installed binary went missing the
-	# executable is already sitting in build_dir/host/fwtool-*/ and copying it
-	# needs no make, no stamps and no network.
+	# executable is usually still sitting under build_dir/ and copying it needs
+	# no make, no stamps and no network.
+	#
+	# Both roots are searched on purpose.  fwtool sets
+	# `HOST_BUILD_PREFIX:=$(STAGING_DIR_HOST)` in its Makefile, which reads like
+	# staging_dir/host, but run 46220429635 proved the stamps and the build tree
+	# actually land under the **hostpkg** pair
+	# (staging_dir/hostpkg/stamp/.fwtool_installed,
+	# build_dir/hostpkg/fwtool-2025.10.03~04cd252e) because the package has a
+	# target variant and IS_PACKAGE_BUILD is therefore 1.  Hard-coding either
+	# root is how the previous two attempts went wrong.
 	#
 	# This is not a shortcut around a working recipe — the recipe does not work
 	# here.  Run 46216486355 ran `make <subdir>/host/clean <subdir>/host/compile`
@@ -479,7 +488,8 @@ ensure_host_tool() {
 	# stamps the cache had restored.  Two goals in one invocation are routed
 	# through the subdir machinery, so the btype-qualified form is not reliable.
 	local built
-	built="$(find "${SRC}/build_dir/host" -maxdepth 2 -name "${tool}" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
+	built="$(find "${SRC}/build_dir/host" "${SRC}/build_dir/hostpkg" \
+		-maxdepth 2 -name "${tool}" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
 	if [ -n "$built" ]; then
 		mkdir -p "$(dirname "$path")"
 		if cp -f "$built" "$path" && chmod 0755 "$path"; then
