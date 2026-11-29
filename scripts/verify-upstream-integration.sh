@@ -300,7 +300,7 @@ for e in (data if isinstance(data, list) else []):
 			unverified "取不到上游补丁 ${pkgpath}/patches/${name}"
 			return 1
 		fi
-		if ! ( cd "$dir" && patch -p1 --forward --batch <"$tmp" >"$WORK/upstream-patch.log" 2>&1 ); then
+		if ! (cd "$dir" && patch -p1 --forward --batch <"$tmp" >"$WORK/upstream-patch.log" 2>&1); then
 			sed 's/^/        /' "$WORK/upstream-patch.log" >&2 || true
 			unverified "上游自己的 ${pkgpath}/patches/${name} 打不进 ${dir##*/}，这一层的判定不可信"
 			return 1
@@ -548,19 +548,19 @@ check_clash_rs_pin() {
 	local status
 	status="$(api_status "repos/CHKayanami/clash-rs/releases/tags/$tag" "$WORK/clash-rs-$tag.json")"
 	case "$status" in
-	200) : ;;
-	404)
-		drift "clash-rs 的 release ${tag} 已经取不到（HTTP 404）—— 资产已被撤下，pin_clash_rs 会 404。"
-		return 0
-		;;
-	403)
-		unverified "查不到 clash-rs ${tag} 的 release（HTTP 403：GitHub API 配额耗尽）。这不是上游漂移；带上 GITHUB_TOKEN / GH_TOKEN 再跑。"
-		return 0
-		;;
-	*)
-		unverified "查不到 clash-rs ${tag} 的 release（HTTP ${status:-无响应}）—— 环境问题，不是漂移。"
-		return 0
-		;;
+		200) : ;;
+		404)
+			drift "clash-rs 的 release ${tag} 已经取不到（HTTP 404）—— 资产已被撤下，pin_clash_rs 会 404。"
+			return 0
+			;;
+		403)
+			unverified "查不到 clash-rs ${tag} 的 release（HTTP 403：GitHub API 配额耗尽）。这不是上游漂移；带上 GITHUB_TOKEN / GH_TOKEN 再跑。"
+			return 0
+			;;
+		*)
+			unverified "查不到 clash-rs ${tag} 的 release（HTTP ${status:-无响应}）—— 环境问题，不是漂移。"
+			return 0
+			;;
 	esac
 
 	# 资产名 → 本仓库写死的哈希。映射来自 clash-rs/Makefile 的 CLASH_TARGET。
@@ -644,9 +644,9 @@ for name, want in expected:
 sys.exit(1 if bad else 0)
 PY
 	case "$rc" in
-	0) : ;;
-	1) drift "clash-rs ${tag} 的资产哈希与 pin_clash_rs() 里写死的不一致（详见上方逐条输出）。" ;;
-	*) unverified "clash-rs 的资产核对没跑起来（python3 退出码 $rc）—— 这不是哈希不一致，别读成漂移。" ;;
+		0) : ;;
+		1) drift "clash-rs ${tag} 的资产哈希与 pin_clash_rs() 里写死的不一致（详见上方逐条输出）。" ;;
+		*) unverified "clash-rs 的资产核对没跑起来（python3 退出码 $rc）—— 这不是哈希不一致，别读成漂移。" ;;
 	esac
 	return 0
 }
@@ -839,11 +839,11 @@ for p in paths:
     print("    - " + p)
 PY
 	case "$rc" in
-	0) : ;;
-	*)
-		unverified "没能从 mixin.uc 里抽出 ebpf 段（python3 退出码 ${rc}）"
-		return 0
-		;;
+		0) : ;;
+		*)
+			unverified "没能从 mixin.uc 里抽出 ebpf 段（python3 退出码 ${rc}）"
+			return 0
+			;;
 	esac
 
 	if ! "$bin" -t -f "$WORK/ebpf.yaml" --strict-config >"$WORK/ebpf-check.log" 2>&1; then
@@ -957,12 +957,12 @@ compile_layer() {
 	# nftables-json=y 那一支；--with-mini-gmp/--without-cli 让宿主不需要
 	# libgmp 与 libedit，同时与固件编的是同一批源文件。
 	case "$name" in
-	libnftnl)
-		cfg=(--enable-static --enable-shared)
-		;;
-	nftables)
-		cfg=(--disable-debug --disable-man-doc --with-mini-gmp --without-cli --with-json)
-		;;
+		libnftnl)
+			cfg=(--enable-static --enable-shared)
+			;;
+		nftables)
+			cfg=(--disable-debug --disable-man-doc --with-mini-gmp --without-cli --with-json)
+			;;
 	esac
 
 	log "$name：真打了 $n 个补丁，按固件的 configure 参数编译"

@@ -176,8 +176,30 @@ H5000M_WIFI_SSID="${H5000M_WIFI_SSID:-openwrt}"
 H5000M_WIFI_KEY="${H5000M_WIFI_KEY:-}"
 H5000M_WIFI_COUNTRY="${H5000M_WIFI_COUNTRY:-CN}"
 H5000M_WIFI_ENCRYPTION="${H5000M_WIFI_ENCRYPTION:-none}"
+# The channel is part of the defaults for a reason that is not cosmetic.
+#
+# Upstream generates `/etc/config/wireless` from what nl80211 reports
+# (`wifi-detect.uc` takes `default_channel` from the first enabled frequency),
+# and on the mt7996 that first 5 GHz frequency is channel 36 — the bottom of the
+# DFS band.  With the country set to CN and `ieee80211h=1` on 5 GHz, hostapd's
+# `hostapd_is_dfs_required()` sees a radar channel and starts a CAC before a
+# single beacon goes out: 60 s of silence on that radio, on every boot, and the
+# AP cannot even be brought up until it finishes.  That is the "WiFi takes a
+# long time to come up" symptom.
+#
+# Pinning a radar-free channel removes the CAC entirely.  CN allows 149–165 for
+# 5 GHz without DFS, and 2.4 GHz channel 1 is radar-free everywhere; both are
+# also inside the regulatory domain of every other market this device ships to.
+#
+# The width follows from the channel: a 160 MHz block only exists at 36–64 (all
+# DFS) and at 100–128 (also DFS), so asking for EHT160 on a radar-free channel
+# is a contradiction the driver resolves by refusing the width — which is why
+# the 5 GHz htmode below is EHT80 on 149–161.  Override both if your domain
+# allows more.
+H5000M_WIFI_CHANNEL_2G="${H5000M_WIFI_CHANNEL_2G:-1}"
+H5000M_WIFI_CHANNEL_5G="${H5000M_WIFI_CHANNEL_5G:-149}"
 H5000M_WIFI_HTMODE_2G="${H5000M_WIFI_HTMODE_2G:-EHT40}"
-H5000M_WIFI_HTMODE_5G="${H5000M_WIFI_HTMODE_5G:-EHT160}"
+H5000M_WIFI_HTMODE_5G="${H5000M_WIFI_HTMODE_5G:-EHT80}"
 
 # Hardware acceleration.  On mainline this is the netfilter flowtable offload
 # driving the MTK PPE — the same hardware the vendor's TurboACC/hnat panel
@@ -1684,7 +1706,8 @@ write_h5000m_runtime_config() {
 	# nothing in the logs but a one-line parse error.  Refuse to build instead.
 	local var val
 	for var in H5000M_WIFI_SSID H5000M_WIFI_KEY H5000M_WIFI_COUNTRY \
-		H5000M_WIFI_ENCRYPTION H5000M_WIFI_HTMODE_2G H5000M_WIFI_HTMODE_5G \
+		H5000M_WIFI_ENCRYPTION H5000M_WIFI_CHANNEL_2G H5000M_WIFI_CHANNEL_5G \
+		H5000M_WIFI_HTMODE_2G H5000M_WIFI_HTMODE_5G \
 		H5000M_FLOW_OFFLOAD H5000M_FLOW_OFFLOAD_HW; do
 		val="${!var}"
 		case "$val" in
@@ -1701,6 +1724,8 @@ H5000M_WIFI_SSID='${H5000M_WIFI_SSID}'
 H5000M_WIFI_KEY='${H5000M_WIFI_KEY}'
 H5000M_WIFI_COUNTRY='${H5000M_WIFI_COUNTRY}'
 H5000M_WIFI_ENCRYPTION='${H5000M_WIFI_ENCRYPTION}'
+H5000M_WIFI_CHANNEL_2G='${H5000M_WIFI_CHANNEL_2G}'
+H5000M_WIFI_CHANNEL_5G='${H5000M_WIFI_CHANNEL_5G}'
 H5000M_WIFI_HTMODE_2G='${H5000M_WIFI_HTMODE_2G}'
 H5000M_WIFI_HTMODE_5G='${H5000M_WIFI_HTMODE_5G}'
 H5000M_FLOW_OFFLOAD='${H5000M_FLOW_OFFLOAD}'

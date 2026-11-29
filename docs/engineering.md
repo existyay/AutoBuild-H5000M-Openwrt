@@ -633,8 +633,22 @@ hotplug 那条更危险——它本身就在 wifi 启动路径里（`10-wifi-det
 SSID       openwrt
 密码       无                ← 默认开放网络，请自行加密
 国家/加密  CN / none
-htmode     2.4G=EHT40  5G=EHT160
+信道       2.4G=1  5G=149
+htmode     2.4G=EHT40  5G=EHT80
 ```
+
+**为什么信道要写死**：上游 `wifi-detect.uc` 把 `nl80211` 报的第一个未禁用频率当作
+`default_channel` 写给 uci，而 mt7996 的 5 GHz 第一个频率是 **36**。`wireless-regdb`
+里 `country CN: DFS-FCC` 的规则是 `(5150 - 5350 @ 80), (20), DFS, AUTO-BW` 与
+`(5725 - 5850 @ 80), (33)` —— 也就是 **36–64 在 DFS 带内、149–165 不在**。5 GHz 又会
+被 `hostapd.sh` 无条件加上 `ieee80211h=1`，于是 hostapd 判定需要 DFS，先跑
+`hostapd_dfs_start_cac()` 的 **60 秒 CAC**，这段时间**一个 beacon 都不发**，表现为
+「每次开机 WiFi 都要等很久才出来」。把信道钉在 1 与 149 就没有 CAC 了。
+
+宽度是被信道决定的：160 MHz 只存在于 36–64（全 DFS）与 100–128（也是 DFS），
+雷达-free 的信道放不下 160，所以 5 GHz 的 htmode 默认是 **EHT80**（149–161 恰好一个
+80 MHz 块）。原先是 EHT160 —— 既是慢因，也是个自相矛盾的配置。需要更宽就在构建时覆盖
+`H5000M_WIFI_CHANNEL_5G` / `H5000M_WIFI_HTMODE_5G`。
 
 **默认是开放网络**：`encryption=none` 且不写 `key`。这样一台刚刷好的设备无需任何凭据即可
 连上，凭据不会被印在某个没人看的地方。首启脚本在无密码时**删除** `key` 选项而不是写入
