@@ -2753,3 +2753,88 @@ MLO 系列）是**跟着 main 自动到来**的，本工程不需要"合并"动�
 其中可机检的部分（补丁适用性、锚点、钉住版本）变成了每个 PR 都会跑的断言；
 而**语义层**的判断（内核行为变化、Wi-Fi 能力、性能收益）仍然需要真机 —— 那是本
 工程"已知限制"一节里明确划出的边界。
+
+## 十三、镜像不带 fwtool 元数据：一条被 `-` 吞掉的失败
+
+v1.4.1 与 v1.4.2 的 sysupgrade 镜像是 41011200 字节，末尾 24 字节全 0 —— 没有
+`FWx0`。设备上 `sysupgrade` 直接拒绝：
+
+```
+upgrade: Image metadata not present
+Use sysupgrade -F to override this check when downgrading or flashing to vendor firmware
+Image check failed.
+```
+
+而 v1.3.0（41001222）与 v1.4.0（41011462）尾部有 262 字节的元数据块。中间只差
+一个东西：`fwtool` 这个 host 工具在构建时不存在。
+
+### 机制：三层各自都"成功"
+
+1. `include/image-commands.mk` 的 `Build/append-metadata`：
+
+   ```make
+   $(if $(SUPPORTED_DEVICES),-echo $(call metadata_json) | fwtool -I - $@)
+   ```
+
+   行首的 `-` 让 make 忽略这一行的失败，`$(if …)` 在变量为空时把整行变成空操作。
+
+2. 因此 `fwtool` 找不到时只得到一行 `bash: line 1: fwtool: command not found`，
+   make 照常返回 0；镜像照出、`IMAGE_PREFIX` 名字照对、sha256 照算。
+
+3. 现有的断言只看文件名与 sha256，于是一路绿灯发版。
+
+### 为什么 `fwtool` 会不存在
+
+`include/host-build.mk:42` 的 `HOST_STAMP_INSTALLED` 是 `host-compile` 的依赖：
+
+```make
+$(_host_target)host-compile: $(HOST_STAMP_BUILT) $(HOST_STAMP_INSTALLED)
+```
+
+工具链缓存归档同时包含 `build_dir/host` 与 `staging_dir/host`。当 stamp 归档了、
+二进制没归档（或反之），make 看到 stamp 比所有依赖都新，就认为"已是最新"，
+`Host/Install` 再也不会执行。run 46213542784 的日志正是这样：
+
+```
+make[2]: Entering directory '/o/openwrt/package/system/fwtool'
+make[2]: Leaving directory '/o/openwrt/package/system/fwtool'
+time: package/system/fwtool/host-compile#0.03#0.01#0.05
+```
+
+0.03 秒做了零件事。
+
+### 修复的四层
+
+| 层 | 位置 | 作用 |
+| --- | --- | --- |
+| 让 PATH 找得到 host 工具 | `scripts/local-build.sh` 的 `stack_host_bin_path()` | 顶层 `Makefile` 会把 `staging_dir/host/bin` 前置进 PATH，但 `make -C target/linux` 不经过它 |
+| 编译前确认二进制存在 | `ensure_host_tool fwtool` | 缺失时先从 `build_dir/host/fwtool-*/` 直接装回去（`Host/Install` 本来就是这个动作），不行再删掉过期的 `.fwtool_installed`，`make … host/compile FORCE_HOST_INSTALL=1` 兜底；仍失败就 `die`，不让三小时的构建产出不可刷的镜像 |
+| 产物断言 | `verify_sysupgrade_metadata()` | 按 trailer 解析，校验 `metadata_version`、`supported_devices` 非空并与 `profiles.json` 对齐 |
+| 诊断兜底 | `diagnose_missing_metadata()` | 断言失败时重跑 `make install V=s` 并把 `fwtool` / `SUPPORTED_DEVICES` 相关的行打进日志 |
+
+`ensure_host_tool()` 里「先直接拷」这一步不是抄近路，是因为 make 那条路走不通：
+run 46216486355 用 `make <subdir>/host/clean <subdir>/host/compile` 时，第一个 goal
+被 subdir 机制解析成了包自身普通的 `clean`（删的是 `build_dir/target-…/fwtool-…`
+与 target 侧的 stamp），第二个直接满足 `.host-compile` 的两个 stamp —— 0.04 秒，
+`Host/Install` 从未执行。**两个 goal 一起给在 OpenWrt 的 subdir 机制下是不可靠的。**
+
+### 格式（排查旧镜像时用得上）
+
+| 字段 | 字节 | 说明 |
+| --- | --- | --- |
+| `version` | 4 | |
+| `flags` | 4 | |
+| JSON | n | `{"metadata_version":1,"supported_devices":[...],"revision":"r0-…"}` |
+| `magic` | 4 | `0x46577830` = `"FWx0"` |
+| `crc32` | 4 | |
+| `type` | 4 | `1` = `FWIMAGE_INFO` |
+| `pad` | 12 | |
+| `size` | 4 | 8 + json_len + 16 |
+
+块尾 `size` 字段给出整块长度（v1.4.0 是 262 = 8 + 238 + 16），所以从文件末尾往前
+读 16 字节找 `FWx0` 就够了 —— `has_fwtool_metadata()` 就是这么做的。
+
+### 教训
+
+**`-` 前缀的 make 规则会让"必需"变成"可选"。** 判据不能建立在"文件产出了"上，
+必须建立在"文件里有元数据"上 —— 这也是 `verify_sysupgrade_metadata()` 存在的理由。

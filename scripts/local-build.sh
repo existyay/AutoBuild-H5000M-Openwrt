@@ -447,32 +447,67 @@ stack_host_bin_path() {
 ensure_host_tool() {
 	local tool="$1"
 	local path="${SRC}/staging_dir/host/bin/${tool}"
+	# Package subdir, so the clean/compile targets below stay correct for any
+	# tool this is used for later instead of silently assuming fwtool.
+	local subdir="${2:-package/system/${tool}}"
 
 	[ -x "$path" ] && return 0
 
-	# No source tree yet (prepare-only/first run): nothing to build from.
-	[ -d "${SRC}/package" ] || return 0
+	# No source tree yet (prepare-only/first run), or this target's tree has no
+	# such package at all: nothing to build from, and nothing to restore.
+	[ -d "${SRC}/${subdir}" ] || return 0
 
 	warn "${path} is missing while the toolchain cache may carry its install stamp — rebuilding it"
 
-	# The install stamp is the reason this can happen at all: the cache archives
-	# build_dir/host and staging_dir/host, and include/host-build.mk declares
-	# `host-compile: $(HOST_STAMP_INSTALLED)`, so a restored stamp makes make
-	# answer "up to date" in 0.03 s and never run Host/Install.  Observed on run
-	# 46213542784: host-compile took 0.03 s, the binary stayed absent, and the
-	# image would have gone out without fwtool metadata again.  Removing the
-	# stamp (and the built stamp) is what makes the rebuild real.
-	# A glob assigned to a variable stays literal (SC2125), so the stamps are
-	# matched by find: the install stamp lives in staging_dir/host/stamp and the
-	# built stamp in build_dir/host/<pkg>-<version>/.built.
-	find "${SRC}/staging_dir/host/stamp" -maxdepth 1 -name ".${tool}_installed" \
-		-delete 2>/dev/null || true
-	find "${SRC}/build_dir/host" -maxdepth 2 -name '.built' -path "*/${tool}-*/*" \
-		-delete 2>/dev/null || true
+	# First try the cheapest and most reliable source of the binary: the host
+	# build tree itself.  Host/Install is literally
+	#
+	#   $(INSTALL_BIN) $(HOST_BUILD_DIR)/fwtool $(1)/bin/
+	#
+	# and the toolchain cache archives build_dir/host together with
+	# staging_dir/host, so when only the installed binary went missing the
+	# executable is already sitting in build_dir/host/fwtool-*/ and copying it
+	# needs no make, no stamps and no network.
+	#
+	# This is not a shortcut around a working recipe — the recipe does not work
+	# here.  Run 46216486355 ran `make <subdir>/host/clean <subdir>/host/compile`
+	# and the log shows make resolved the first goal to the package's ordinary
+	# `clean` (it removed build_dir/target-aarch64_cortex-a53_musl/fwtool-… and
+	# the *target* install stamp) and then finished `host-compile` in 0.04 s with
+	# an empty enter/leave pair: host-build.mk defines `host-compile:
+	# .host-compile`, and .host-compile was still satisfied by the two host
+	# stamps the cache had restored.  Two goals in one invocation are routed
+	# through the subdir machinery, so the btype-qualified form is not reliable.
+	local built
+	built="$(find "${SRC}/build_dir/host" -maxdepth 2 -name "${tool}" -type f -perm -u+x 2>/dev/null | head -n 1 || true)"
+	if [ -n "$built" ]; then
+		mkdir -p "$(dirname "$path")"
+		if cp -f "$built" "$path" && chmod 0755 "$path"; then
+			log "host tool restored from its build tree: ${path} <- ${built}"
+			return 0
+		fi
+		warn "could not install ${built} as ${path}"
+	fi
 
+	# Fall back to make, one goal per invocation and the install forced so a
+	# restored stamp cannot short-circuit it (include/host-build.mk:
+	#   $(HOST_STAMP_INSTALLED): $(HOST_STAMP_BUILT) $(if $(FORCE_HOST_INSTALL),FORCE)
+	# ).  The stamp is deleted first wherever it lives, because
+	# host-build.mk's HOST_BUILD_PREFIX switches between staging_dir/host and
+	# staging_dir/hostpkg depending on IS_PACKAGE_BUILD.
+	local removed
+	removed="$(find "${SRC}/staging_dir" -maxdepth 3 -name ".${tool}_installed" -print -delete 2>/dev/null || true)"
+	if [ -n "$removed" ]; then
+		log "removed stale install stamp(s): $(printf '%s' "$removed" | tr '\n' ' ')"
+	fi
+
+	# stderr is folded in: upstream prints "Nothing to be done" there, and that
+	# line is the difference between "the target was rebuilt" and "make thought
+	# it was already done" — the exact ambiguity that cost two builds.
 	if ! (cd "${SRC}" &&
-		run_with_timeout 600 make package/system/fwtool/clean package/system/fwtool/host/compile V=s 2>&1 |
-		tail -n 20 | sed 's/^/    /'); then
+		run_with_timeout 600 make "${subdir}/host/compile" \
+			FORCE_HOST_INSTALL=1 V=s 2>&1 |
+		tail -n 30 | sed 's/^/    /'); then
 		warn "rebuilding ${tool} failed; images would lose their metadata"
 		return 1
 	fi
@@ -481,7 +516,23 @@ ensure_host_tool() {
 		log "host tool rebuilt: ${path}"
 		return 0
 	fi
+	# Say where make thinks it installed the tool.  A restored stamp without the
+	# binary means one of these two paths is not the one being checked, and the
+	# answer has to come from the tree rather than from a guess.
 	warn "${tool} is still absent after rebuilding it; images would lose their metadata"
+	warn "looked for: ${path}"
+	local found_any
+	found_any="$(find "${SRC}/staging_dir" -maxdepth 4 -name "${tool}" -type f 2>/dev/null || true)"
+	if [ -n "$found_any" ]; then
+		warn "but the tree does contain: ${found_any//$'\n'/ }"
+		warn "(that path is where Host/Install put it; the image step needs it on PATH)"
+	else
+		warn "and no file named ${tool} exists anywhere under ${SRC}/staging_dir"
+	fi
+	# The stamp that made make skip the install is the other half of the story.
+	local stamps
+	stamps="$(find "${SRC}/staging_dir" "${SRC}/build_dir/host" -maxdepth 3 -name ".${tool}_installed" 2>/dev/null || true)"
+	[ -n "$stamps" ] && warn "install stamp(s) still present: $(printf '%s' "$stamps" | tr '\n' ' ')"
 	return 1
 }
 
@@ -3826,8 +3877,12 @@ compile_firmware() {
 
 	# And make sure the one of them the image step cannot do without exists.
 	# A cache-restored stamp without the binary is what cost v1.4.1/v1.4.2 their
-	# installability, so this is checked before the build rather than after it.
-	ensure_host_tool fwtool
+	# installability, so this is checked before the build rather than after it —
+	# and a failure here is fatal on purpose.  Dying now costs nothing; carrying
+	# on means finishing a three-hour build whose only sysupgrade image cannot be
+	# flashed, which is exactly how this bug shipped twice.
+	ensure_host_tool fwtool ||
+		die "fwtool could not be restored, so the sysupgrade image would have no metadata and would be unflashable — see the diagnostics above"
 
 	log "Compiling firmware with ${THREADS} jobs — this takes a while"
 
