@@ -361,10 +361,14 @@ case "${1:-apply}" in
 		#
 		# Both halves run: a bypass list that could not be stored must not stop
 		# the offload switches from being applied, so the two statuses are kept
-		# apart and only the exit code is combined.
+		# apart and only the exit code is combined.  Each call stays bare on its
+		# own line — checks.yml matches that shape — and the status is taken from
+		# `$?` on the next line rather than with `|| rc=1`.
 		rc=0
-		apply_ebpf_bypass_ips || rc=1
-		apply_settings || rc=1
+		apply_ebpf_bypass_ips
+		[ $? -eq 0 ] || rc=1
+		apply_settings
+		[ $? -eq 0 ] || rc=1
 		[ "$rc" -eq 0 ] && reload_firewall
 		exit "$rc"
 		;;
