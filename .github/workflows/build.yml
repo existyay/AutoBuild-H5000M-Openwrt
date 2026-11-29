@@ -385,6 +385,9 @@ jobs:
           # Go's own escape hatch.  If the flakiness returns, this line is the
           # first thing to test by removing.
           GODEBUG: http2client=0
+          # 4 路并发：对同一 16.6 GB blob 取 4×32 MiB，串行 29 s、并发 7 s。
+          # 瓶颈是每个请求的往返，不是带宽；见 scripts/fetch-cache.sh。
+          CACHE_PARALLEL: '4'
         run: |
           set -euo pipefail
           # Default is deliberately false: a failed/absent pull must not make the

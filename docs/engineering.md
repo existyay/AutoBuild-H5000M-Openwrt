@@ -244,7 +244,7 @@ reload一次（模组反复重枚举不会反复重载网络）。首启那条�
     ├── check-workflow-contracts.sh         工作流契约门禁（可本地跑）
     ├── check-action-inputs.sh              核对 action 输入声明
     ├── check-build-info-comments.sh        BUILD-INFO 注释不会被 heredoc 吃掉
-    ├── fetch-cache.sh                      按 64 MiB 分块拉取构建缓存（绕开 16 GB 单流）
+    ├── fetch-cache.sh                      分块并并发拉取构建缓存（绕开 16 GB 单流）
     └── coverage-test.sh                    配置覆盖测试（不完整编译）
 ```
 
