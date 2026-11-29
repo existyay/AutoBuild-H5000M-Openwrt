@@ -42,8 +42,10 @@ H5000M_WIFI_SSID='openwrt'
 H5000M_WIFI_KEY=''
 H5000M_WIFI_COUNTRY='CN'
 H5000M_WIFI_ENCRYPTION='none'
+H5000M_WIFI_CHANNEL_2G='1'
+H5000M_WIFI_CHANNEL_5G='149'
 H5000M_WIFI_HTMODE_2G='EHT40'
-H5000M_WIFI_HTMODE_5G='EHT160'
+H5000M_WIFI_HTMODE_5G='EHT80'
 H5000M_FLOW_OFFLOAD='1'
 H5000M_FLOW_OFFLOAD_HW='1'
 # shellcheck source=/dev/null
@@ -82,9 +84,21 @@ configure_wireless() {
 		band="$(uci -q get "${radio}.band")"
 		uci -q set "${radio}.country=${H5000M_WIFI_COUNTRY}"
 		uci -q set "${radio}.disabled=0"
+		# Pin the channel.  Upstream writes whatever nl80211 reports as the
+		# band's default frequency, and on 5 GHz that is channel 36 — inside
+		# the DFS band, so hostapd has to run a 60 s CAC before it emits a
+		# beacon, on every boot.  Scripts/local-build.sh's comment block
+		# explains why the radar-free pair is 1 and 149, and why the 5 GHz
+		# width that fits on 149 is 80 MHz rather than 160.
 		case "$band" in
-			2g) uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_2G}" ;;
-			5g) uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_5G}" ;;
+			2g)
+				uci -q set "${radio}.channel=${H5000M_WIFI_CHANNEL_2G}"
+				uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_2G}"
+				;;
+			5g)
+				uci -q set "${radio}.channel=${H5000M_WIFI_CHANNEL_5G}"
+				uci -q set "${radio}.htmode=${H5000M_WIFI_HTMODE_5G}"
+				;;
 		esac
 	done
 
@@ -112,7 +126,7 @@ configure_wireless() {
 	done
 
 	uci -q commit wireless
-	log "wireless enabled: ssid=${H5000M_WIFI_SSID} country=${H5000M_WIFI_COUNTRY}"
+	log "wireless enabled: ssid=${H5000M_WIFI_SSID} country=${H5000M_WIFI_COUNTRY} ch2g=${H5000M_WIFI_CHANNEL_2G} ch5g=${H5000M_WIFI_CHANNEL_5G}"
 	return 0
 }
 

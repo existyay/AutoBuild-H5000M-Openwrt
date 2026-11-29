@@ -187,6 +187,11 @@ check "radio0.country" "$H5000M_WIFI_COUNTRY" "$(uci -q get wireless.radio0.coun
 check "radio0.disabled" "0" "$(uci -q get wireless.radio0.disabled)"
 check "radio0.htmode" "$H5000M_WIFI_HTMODE_2G" "$(uci -q get wireless.radio0.htmode)"
 check "radio1.htmode" "$H5000M_WIFI_HTMODE_5G" "$(uci -q get wireless.radio1.htmode)"
+# The channel is what keeps hostapd out of a 60 s CAC.  Asserting it, not just
+# the width, because "WiFi comes up late on every boot" is exactly this value
+# reverting to the upstream `auto` pick (channel 36 on 5 GHz = DFS).
+check "radio0.channel" "$H5000M_WIFI_CHANNEL_2G" "$(uci -q get wireless.radio0.channel)"
+check "radio1.channel" "$H5000M_WIFI_CHANNEL_5G" "$(uci -q get wireless.radio1.channel)"
 check "default_radio0.ssid" "$H5000M_WIFI_SSID" "$(uci -q get wireless.default_radio0.ssid)"
 check "default_radio0.key" "$H5000M_WIFI_KEY" "$(uci -q get wireless.default_radio0.key)"
 check "default_radio0.enc" "$H5000M_WIFI_ENCRYPTION" "$(uci -q get wireless.default_radio0.encryption)"

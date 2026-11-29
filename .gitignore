@@ -122,3 +122,9 @@ zizmor
 # ---------------------------------------------------------------------------
 node_modules/
 .feeds-revisions
+
+# ---------------------------------------------------------------------------
+# Local agent tooling state (.pi/ is written by the editor assistant that works
+# on this repository).  It is per-machine session data, not source.
+# ---------------------------------------------------------------------------
+.pi/
