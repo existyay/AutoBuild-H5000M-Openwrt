@@ -133,6 +133,16 @@ EOF
 chmod +x "$WORK/bin/uci"
 export PATH="$WORK/bin:$PATH"
 
+# Commands that reach outside the scratch config are stubbed once, here, before
+# any profile runs.  `ubus` matters for the wireless path: configure_wireless
+# nudges netifd with `ubus call network.wireless retry`, and on the host that
+# would either find the host's own ubus or nothing at all.  A stub keeps the
+# harness from depending on which of those the runner happens to have.
+for t in sysctl modprobe logger ubus; do
+	printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/$t"
+	chmod +x "$WORK/bin/$t"
+done
+
 # The script under test, with its absolute runtime paths redirected.  Only the
 # paths change; the uci invocations are exactly what ships.
 SCRIPT="$WORK/root/usr/sbin/h5000m-firstboot"
@@ -215,6 +225,54 @@ check "radio0.disabled kept" "1" "$(uci -q get wireless.radio0.disabled)"
 check "offload still applied" "$H5000M_FLOW_OFFLOAD" "$(uci -q get firewall.@defaults[0].flow_offloading)"
 
 echo
+echo "== profile: the SSID in the image IS the build-time default — must still apply"
+# The default set used to be the hardcoded `OpenWrt|openwrt` pair.  Any image
+# built with a different SSID then mistook its own value for an owner
+# customisation, returned 1 before touching anything, and shipped with both
+# radios disabled — the exact defect this profile exists to catch.
+cat >"$WORK/h5000m-defaults.conf" <<'DEFEOS'
+H5000M_WIFI_SSID='MyBuildSSID'
+H5000M_WIFI_KEY=''
+H5000M_WIFI_COUNTRY='CN'
+H5000M_WIFI_ENCRYPTION='none'
+H5000M_WIFI_CHANNEL_2G='1'
+H5000M_WIFI_CHANNEL_5G='149'
+H5000M_WIFI_HTMODE_2G='EHT40'
+H5000M_WIFI_HTMODE_5G='EHT80'
+H5000M_FLOW_OFFLOAD='1'
+H5000M_FLOW_OFFLOAD_HW='1'
+DEFEOS
+seed_wireless MyBuildSSID
+run_script 'build-time SSID is not an owner customisation' sh "$WORK/firstboot"
+check "radio0.disabled" "0" "$(uci -q get wireless.radio0.disabled)"
+check "default_radio0.ssid" "MyBuildSSID" "$(uci -q get wireless.default_radio0.ssid)"
+check "the wifi marker was written" "yes" "$([ -e "$WORK/marker-wifi" ] && echo yes || echo no)"
+
+echo
+echo "== profile: a PSK mode with no key must become an open network"
+# hostapd does not degrade a keyless psk2 into an open network, it refuses the
+# whole AP: no SSID, only log noise.  The build allows this combination, so the
+# only sane reading is "they meant open".
+sed -i "s/^H5000M_WIFI_ENCRYPTION=.*/H5000M_WIFI_ENCRYPTION='psk2'/" "$WORK/h5000m-defaults.conf"
+seed_wireless OpenWrt
+run_script 'psk2 without a key' sh "$WORK/firstboot"
+check "encryption falls back to none" "none" "$(uci -q get wireless.default_radio0.encryption)"
+check "no key is left behind" "" "$(uci -q get wireless.default_radio0.key)"
+check "no PMF on an open network" "" "$(uci -q get wireless.default_radio0.ieee80211w)"
+
+echo
+echo "== profile: a PSK mode WITH a key must be applied verbatim"
+sed -i "s/^H5000M_WIFI_KEY=.*/H5000M_WIFI_KEY='secret123'/" "$WORK/h5000m-defaults.conf"
+seed_wireless OpenWrt
+run_script 'psk2 with a key' sh "$WORK/firstboot"
+check "encryption" "psk2" "$(uci -q get wireless.default_radio0.encryption)"
+check "key" "secret123" "$(uci -q get wireless.default_radio0.key)"
+check "PMF is on" "1" "$(uci -q get wireless.default_radio0.ieee80211w)"
+
+# Back to the shipped defaults for the profiles that follow.
+cp "$WORK/root/etc/h5000m-defaults.conf" "$WORK/h5000m-defaults.conf"
+
+echo
 echo "== profile: /etc/config/wireless exists but is EMPTY (as the image ships it)"
 # The image ships an empty wireless file.  If the marker is written on the
 # strength of the file merely existing, the ieee80211 hotplug that later fills in
@@ -268,14 +326,8 @@ sed -e "s|/etc/config/|$WORK/config/|g" \
 # What the kernel offers is a host property: the runner may or may not have bbr.
 printf 'reno cubic bbr\n' >"$WORK/tcp_available"
 
-# apply_settings really does write net.ipv4.tcp_congestion_control through
-# sysctl, and the eBPF path loads modules: none of that belongs on the machine
-# running the test, so the three commands that reach outside the scratch config
-# are stubbed (the harness already has $WORK/bin first on PATH for uci).
-for t in sysctl modprobe logger; do
-	printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/$t"
-	chmod +x "$WORK/bin/$t"
-done
+# sysctl, modprobe, logger and ubus are already stubbed above, before the
+# first profile, so the wireless path never touches the host either.
 
 # Two prefixes on the filtered interface, plus the three shapes that have to be
 # ignored: link-local (scope 0x20), host scope (0x10), and a global address on an
