@@ -57,8 +57,8 @@
 ```sh
 OPENWRT_REPO_URL=https://github.com/openwrt/openwrt.git
 OPENWRT_REPO_BRANCH=main
-OPENWRT_PINNED_REVISION=${OPENWRT_PINNED_REVISION:-e50f7f9651b9bd635e2d75f4f4789768af20f8dd}
-OPENWRT_PINNED_SNAPSHOT=${OPENWRT_PINNED_SNAPSHOT:-r0-e50f7f9}
+OPENWRT_PINNED_REVISION=${OPENWRT_PINNED_REVISION:-9f5cd5e03c7a996ec07535b1d096e0a376f77e99}
+OPENWRT_PINNED_SNAPSHOT=${OPENWRT_PINNED_SNAPSHOT:-r0-9f5cd5e}
 OPENWRT_TRACK=latest          # latest 跟随分支头；pinned 复现指定 revision
 OPENWRT_TARGET=mediatek
 OPENWRT_SUBTARGET=filogic
@@ -2876,7 +2876,7 @@ build 树与 stamp 都在 **hostpkg** 一侧；只有 `Host/Install` 的目标 `
 
 ```
 sysupgrade metadata: 238-byte JSON in a 262-byte fwtool block,
-  version {'revision': 'r0-e50f7f9', 'board': 'hiveton_h5000m'},
+  version {'revision': 'r0-9f5cd5e', 'board': 'hiveton_h5000m'},
   devices ['hiveton,h5000m']
 ```
 
