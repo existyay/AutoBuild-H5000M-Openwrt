@@ -247,7 +247,12 @@ reload一次（模组反复重枚举不会反复重载网络）。首启那条�
     ├── check-action-inputs.sh              核对 action 输入声明
     ├── check-build-info-comments.sh        BUILD-INFO 注释不会被 heredoc 吃掉
     ├── fetch-cache.sh                      分块并并发拉取构建缓存（绕开 16 GB 单流）
-    └── coverage-test.sh                    配置覆盖测试（不完整编译）
+    ├── coverage-test.sh                    配置覆盖测试（不完整编译）
+    ├── rootfs-script-test.sh               根文件系统脚本回归（chroot + qemu，跑首启脚本）
+    ├── verify-apk-repo.sh                  本地校验 apk 仓库能装上每个前端
+    ├── verify-upstream-integration.sh      上游漂移与补丁链自检
+    ├── ci-status.sh                        查询当前分支的门禁状态
+    └── serve-apk-repo.sh                   本地起一个 apk 仓库用于真机/模拟器联调
 ```
 
 ---
