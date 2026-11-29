@@ -229,6 +229,13 @@ main() {
 	# Each default is applied once, independently, and only after it actually
 	# took effect.  Re-running is safe either way — the guards inside make both
 	# passes no-ops when there is nothing to do or the owner has changed things.
+	#
+	# Always exits 0, and deliberately not the passes' status.  The uci-defaults
+	# caller (/etc/uci-defaults/92-h5000m-defaults) ends in a flat `exit 0`, so a
+	# status raised here would be dropped anyway; what actually retries WiFi is
+	# the ieee80211 hotplug, which fires on every boot, and it keys off the marker
+	# files — a pass that did not take effect leaves its marker absent, so the
+	# next `add` attempts it again.
 	if [ ! -e "$MARKER_WIFI" ]; then
 		if configure_wireless; then
 			# Only a marker that is really there counts; on a read-only /etc the
