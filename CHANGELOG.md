@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.4.3](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.2...v1.4.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **accel:** 连 uci 写入失败时也要报出来，而不是宣布成功 ([#127](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/127)) ([b3b0b5b](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/b3b0b5be806d2507d018db961b05c4e4fdfe2c56))
+* **build:** 16 GB 缓存改用分块下载，别再让单流把整份缓存弄丢 ([#114](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/114)) ([e5162af](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/e5162af393ec2221615a2da536fdcff6d95f3b43))
+* **build:** build_repo=false 时别再强行打开 ssr-plus ([#112](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/112)) ([0de03e7](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/0de03e7f44a0335874821a3609899ca18f97d633))
+* **build:** fwtool 缺失时删掉过期的 install stamp，否则重建是空跑 ([#115](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/115)) ([6e96bae](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/6e96baeaae996ab4d238f2f91bf56b1735b9c5aa))
+* **build:** 从 build_dir/host 还原 fwtool，而不是指望 make 重装 ([#116](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/116)) ([da5ddcd](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/da5ddcd15a714c378f57d388f5014c4c1e90e9ce))
+* **build:** 没有 fwtool 元数据的镜像一律不许发版 ([#109](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/109)) ([aa937fd](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/aa937fde5567c49a4f3e95f3da2d789735d5a811))
+* **build:** 让镜像步骤找得到 fwtool，并别把配额问题报成上游漂移 ([#111](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/111)) ([7199d23](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/7199d2397a13c1653b6bc06b39b294acdf590df0))
+* **wifi:** 钉住 2.4G=1 / 5G=149，避开 DFS 的 60 秒 CAC ([#113](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/113)) ([fc4298e](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/fc4298ed013c5ec89803b1b6b1b772e502993788))
+* **wifi:** 首启脚本别把自己写的 SSID 当成用户配置 ([#126](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/126)) ([ea9289f](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/ea9289fe0799206b103f0314a2d451d49c8726e5))
+
+
+### Performance Improvements
+
+* **build:** 打包构建缓存时让 zstd 吃满 4 个核 ([#122](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/122)) ([24b2bec](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/24b2bec177986d4e64490b0b2d0e6990a1b3c4de))
+* **build:** 撤回 zstd 多线程 —— 实测是退步 ([#123](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/123)) ([8741f2f](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/8741f2f9296fea5e1e87a9630c0487d674d2211c))
+* **build:** 构建缓存 4 路并发分块下载，并声明 YAML 行宽约定 ([#119](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/119)) ([29efb71](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/29efb719e42fc45ae6b1b73aecb43bec08111906))
+
 ## [1.4.2](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.1...v1.4.2) (2026-11-25)
 
 
