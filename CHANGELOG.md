@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.4](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.3...v1.4.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **accel:** uci_value 吃掉多词路径，别把成功的写入报成失败 ([#128](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/128)) ([3c2c0a6](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/3c2c0a6753032e0fb9ade8934e1dcaa55a6c7399))
+
 ## [1.4.3](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.2...v1.4.3) (2026-11-29)
 
 
