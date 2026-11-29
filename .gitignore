@@ -128,3 +128,6 @@ node_modules/
 # on this repository).  It is per-machine session data, not source.
 # ---------------------------------------------------------------------------
 .pi/
+
+# 本机代理工具的会话状态（不是构建输入）
+.pi/
