@@ -619,16 +619,24 @@ OpenWrt 出厂把所有 radio 设为 `disabled`，要登录并选国家才启用
 uci-defaults 有可能在任何 radio 段存在之前就运行、什么都没配上。把 hotplug 脚本编到
 `20`（在 `10-wifi-detect` 之后）才能保证顺序。
 
-应用一次后用 `/etc/h5000m-defaults-applied` 标记，并由
-`lib/upgrade/keep.d/h5000m-defaults` 让 sysupgrade 保留该标记，所以后续刷机
-**不会重置用户改过的设置**。判断条件也很保守：只要任一 AP 的 SSID 已不是默认值，
-就完全不碰。
+应用一次后写两个独立标记 `/etc/h5000m-wifi-applied` 与 `/etc/h5000m-offload-applied`，并由
+`lib/upgrade/keep.d/h5000m-defaults` 让 sysupgrade 保留它们，所以后续刷机
+**不会重置用户改过的设置**。两个标记是分开的：`/etc/config/wireless` 在镜像里**存在但为空**，
+写一个"看到该文件就记完成"的标记会让首启那次空跑把标记烧掉，之后补上 radio 的 ieee80211
+hotplug 永远跳过。判断条件也很保守：只要任一 AP 的 SSID 既不是上游默认值、也不是**构建时
+写进镜像的那个** `H5000M_WIFI_SSID`，就完全不碰。
 
 **为什么两个入口都不调 `wifi reload`**：uci-defaults 那条跑在 S10boot，而 wpad 到
 S19wpad 才启动，`uci commit` 写下的配置就是 wpad 启动时读到的内容，reload 无从谈起；
 hotplug 那条更危险——它本身就在 wifi 启动路径里（`10-wifi-detect` 生成
 `/etc/config/wireless` 时 wpad 正在起），`wifi reload` 会重启 wpad、重放同一个 `add`
 事件，形成自我循环。所以生效靠的是"时机对"，不是靠 reload。
+
+hotplug 那条跑完会补一句 `ubus -S call network.wireless retry`：它**不是** reload，只让
+netifd 对尚未起来的设备重跑一次 setup，也正是上游 `10-wifi-detect` 自己用的手段。理由很实在：
+`10-wifi-detect` 在本脚本之前已经 retry 过一次，那时 `/etc/config/wireless` 还是上游默认值，
+hostapd 可能就是拿着那份配置起来的；只 commit 不 retry 的话，首启结束时不发 beacon，要等
+手动 reload 或下次重启。netifd 尚未启动（uci-defaults 路径）时该调用失败并被忽略。
 
 默认值（构建时可覆盖，见下表）：
 
@@ -658,8 +666,21 @@ htmode     2.4G=EHT40  5G=EHT80
 空值，并且**不设置** `ieee80211w` —— 在未加密接口上要求 PMF 会让 hostapd 拒绝整份 AP
 配置。构建日志会明确写出 `OPEN NETWORK`。
 
+加密模式与密码是**一起**决定的，不是先无条件写 `encryption` 再决定要不要 key：
+`H5000M_WIFI_ENCRYPTION=psk2` 配空 `H5000M_WIFI_KEY` 是构建允许的组合（两个变量的兜底值都
+不校验），而 hostapd 对"没有 key 的 PSK"不是降级成开放网络，而是**整份 AP 配置拒绝**——
+没有 SSID、只有日志噪声。所以这种情况按开放网络处理，并在日志里写明「请求了 psk2 但没有
+密码，改为开放网络」。
+
 另外**不写** `bss_transition` —— 官方紧凑版 wpad 不认识该 hostapd 选项，会导致
 **整个 AP 配置被拒绝**。
+
+**写完之后要读回来验证**：`uci -q commit` 的退出码被丢弃时，只读 overlay（或写满的
+文件系统）会让写入失败而函数照样返回成功，标记随即被烧掉，这台设备就再也拿不到它被刷机时
+想要的默认值。所以两个配置函数在 commit 之后都读回一个代表性值（`ssid`、
+`flow_offloading*`），不一致就记日志并返回非 0，让 `main()` 不写标记、下一次事件重试；
+`touch` 与 `chmod` 标记也改成 `touch ... && chmod ...`，只读 `/etc` 上不再往启动日志里
+扔 chmod 的错误。
 
 ### 6. 硬件加速不能用 —— 根因是控制面不同，已启用主线那条
 
