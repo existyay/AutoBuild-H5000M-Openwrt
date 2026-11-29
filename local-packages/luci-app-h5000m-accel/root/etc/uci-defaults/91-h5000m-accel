@@ -1,8 +1,13 @@
 #!/bin/sh
 # Apply once on first boot so the settings in /etc/config take effect even if
 # nobody ever opens the LuCI page.
+#
+# The exit status is the applier's, not a flat 0: uci-defaults only deletes a
+# script that exits 0, so `exit 0` here would throw the file away even when the
+# apply failed — on a boot where /etc/config/firewall has not been generated
+# yet, say — and nothing would ever retry it.  A non-zero status keeps the file
+# and the next boot tries again.
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+[ -x /usr/sbin/h5000m-accel ] || exit 0
 
 /usr/sbin/h5000m-accel apply >/dev/null 2>&1
-
-exit 0

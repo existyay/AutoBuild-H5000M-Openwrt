@@ -13,6 +13,16 @@ CONF=h5000m_accel
 
 log() { logger -t h5000m-accel "$@" 2>/dev/null || true; }
 
+# uci_value <config> <path> <want> -- 1 if the stored value is <want>.
+#
+# `uci -q batch` hides the error text but keeps the exit status, and the batch
+# still exits 0 when a single `set` inside it is rejected (an undefined section,
+# a read-only overlay).  Nothing in the batch tells us, so the only way to know
+# the write landed is to read it back.
+uci_value() {
+	[ "$(uci -q get "$1.$2" 2>/dev/null)" = "$3" ]
+}
+
 # eBPF proxy fast path (Nikki-RS / clash-rs).
 #
 # The kernel half of the datapath is TC eBPF: a clsact qdisc carrying cls_bpf /
@@ -195,6 +205,13 @@ apply_ebpf_bypass_ips() {
 	[ "$added" -gt 0 ] || return 0
 	uci -q commit nikki-rs
 
+	# A commit that failed leaves every `add_list` above unsaved, yet the log
+	# line at the bottom of this function would still report them as added.
+	if ! uci -q get nikki-rs.ebpf.bypass_dst_ips >/dev/null 2>&1; then
+		log "ebpf bypass: could not store the list; ${added} entry/entries were lost"
+		return 1
+	fi
+
 	# Restart only if the core is already up.  During boot this runs from
 	# /etc/uci-defaults (via /etc/init.d/boot) before Nikki-RS starts, so the
 	# corrected list is read on the way up and a restart would be a second start.
@@ -268,6 +285,15 @@ apply_settings() {
 			set ${CONF}.settings.bbr='${bbr}'
 			commit ${CONF}
 		EOT
+		# The page renders these four rows from the store, so a write that did
+		# not land is only visible as a preset that reverts on the next load.
+		# Say so instead of reporting the preset as applied.
+		if ! uci_value "$CONF" settings.flow_offload "$offload" ||
+			! uci_value "$CONF" settings.flow_offload_hw "$hw" ||
+			! uci_value "$CONF" settings.bbr "$bbr"; then
+			log "could not store the ${profile} preset; the switches below are stale"
+			return 1
+		fi
 	fi
 
 	# `uci batch` strips the quoting correctly; `uci set "x='1'"` would store the
@@ -280,6 +306,16 @@ apply_settings() {
 		set firewall.@defaults[0].fullcone='${fullcone}'
 		commit firewall
 	EOT
+
+	# The status panel reads these three back out of firewall's config, and the
+	# `applied:` line below would claim success either way.  Re-read them so a
+	# rejected write is reported here rather than discovered on the next boot.
+	if ! uci_value firewall @defaults[0] flow_offloading "$offload" ||
+		! uci_value firewall @defaults[0] flow_offloading_hw "$hw" ||
+		! uci_value firewall @defaults[0] fullcone "$fullcone"; then
+		log "could not store the offload switches in /etc/config/firewall"
+		return 1
+	fi
 
 	if [ "${bbr}" = '1' ]; then
 		# The module has to be loaded before bbr appears in the available list;
@@ -322,8 +358,15 @@ case "${1:-apply}" in
 		# that point would silently not happen on a system whose firewall config
 		# is not there yet.  This repair touches Nikki-RS's config only, and is a
 		# no-op unless eBPF is actually enabled there.
-		apply_ebpf_bypass_ips
-		apply_settings && reload_firewall
+		#
+		# Both halves run: a bypass list that could not be stored must not stop
+		# the offload switches from being applied, so the two statuses are kept
+		# apart and only the exit code is combined.
+		rc=0
+		apply_ebpf_bypass_ips || rc=1
+		apply_settings || rc=1
+		[ "$rc" -eq 0 ] && reload_firewall
+		exit "$rc"
 		;;
 	check-bypass)
 		# Read-only, for the status panel: the entries the datapath needs and

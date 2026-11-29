@@ -252,11 +252,30 @@ return view.extend({
 
 	handleSaveApply: function(ev, mode) {
 		return this.handleSave(ev).then(function() {
-			return fs.exec('/usr/sbin/h5000m-accel', [ 'apply' ]).catch(function() {});
+			// The applier now exits non-zero when a switch did not land (a
+			// rejected commit, a missing firewall section).  Relay that instead
+			// of reloading into a page that would show the old values as if the
+			// save had worked.
+			return fs.exec('/usr/sbin/h5000m-accel', [ 'apply' ]).then(function(res) {
+				if (res.code)
+					throw new Error('h5000m-accel apply exited ' + res.code + "\n" +
+						((res.stderr || res.stdout || '').trim()));
+			});
 		}).then(function() {
 			return ui.changes.apply(mode === '0');
 		}).then(function() {
 			window.setTimeout(function() { location.reload(); }, 1500);
+		}).catch(function(err) {
+			// Either the save or the apply failed; the message says both, because
+			// the chain above cannot tell them apart reliably and guessing wrong
+			// would send the reader to the wrong config file.
+			ui.addNotification(null, E('p', {}, [
+				'保存或应用失败，内核状态没有改变。',
+				E('br'),
+				E('code', {}, [ String(err && err.message || err) ]),
+				E('br'),
+				'下面状态栏显示的是内核当前的真实状态。'
+			]), 'danger');
 		});
 	}
 });
