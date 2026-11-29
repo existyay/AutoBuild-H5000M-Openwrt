@@ -454,8 +454,24 @@ ensure_host_tool() {
 	[ -d "${SRC}/package" ] || return 0
 
 	warn "${path} is missing while the toolchain cache may carry its install stamp — rebuilding it"
+
+	# The install stamp is the reason this can happen at all: the cache archives
+	# build_dir/host and staging_dir/host, and include/host-build.mk declares
+	# `host-compile: $(HOST_STAMP_INSTALLED)`, so a restored stamp makes make
+	# answer "up to date" in 0.03 s and never run Host/Install.  Observed on run
+	# 46213542784: host-compile took 0.03 s, the binary stayed absent, and the
+	# image would have gone out without fwtool metadata again.  Removing the
+	# stamp (and the built stamp) is what makes the rebuild real.
+	# A glob assigned to a variable stays literal (SC2125), so the stamps are
+	# matched by find: the install stamp lives in staging_dir/host/stamp and the
+	# built stamp in build_dir/host/<pkg>-<version>/.built.
+	find "${SRC}/staging_dir/host/stamp" -maxdepth 1 -name ".${tool}_installed" \
+		-delete 2>/dev/null || true
+	find "${SRC}/build_dir/host" -maxdepth 2 -name '.built' -path "*/${tool}-*/*" \
+		-delete 2>/dev/null || true
+
 	if ! (cd "${SRC}" &&
-		run_with_timeout 600 make package/system/fwtool/host/compile V=s 2>&1 |
+		run_with_timeout 600 make package/system/fwtool/clean package/system/fwtool/host/compile V=s 2>&1 |
 		tail -n 20 | sed 's/^/    /'); then
 		warn "rebuilding ${tool} failed; images would lose their metadata"
 		return 1
