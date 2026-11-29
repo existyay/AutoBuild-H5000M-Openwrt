@@ -430,6 +430,7 @@ jobs:
           # detected up front; every other failure is retried three times before
           # the cache is given up on.
           pulled=false
+          verified_by_script=false
           if oras manifest fetch "${image}:${tag}" >/dev/null 2>&1; then
             attempt=1
             while [ "$attempt" -le 3 ]; do
@@ -450,12 +451,37 @@ jobs:
             echo "no build cache at ${image}:${tag} yet — this run will create it"
           fi
           if [ "${pulled}" != "true" ]; then
+            # `oras pull` opens the 16 GB layer as ONE stream and that stream
+            # breaks: run 45993186434 stopped after 5,609,881,600 of
+            # 16,645,497,959 bytes with only "unexpected EOF", the cache was
+            # thrown away, and the job compiled from scratch for 184 minutes.
+            # The object itself is fine — every Range request against it answers
+            # 206 — so fall back to the chunked reader, which fails a 64 MiB
+            # chunk instead of the whole archive and verifies the sha256 itself.
+            echo "::notice::oras pull failed; falling back to a ranged download"
+            rm -rf .buildcache
+            mkdir -p .buildcache
+            if ./scripts/fetch-cache.sh "${image}" "${tag}" .buildcache; then
+              pulled=true
+              verified_by_script=true
+            fi
+          fi
+          if [ "${pulled}" != "true" ]; then
             echo "::warning::build cache unavailable after retries; this run builds from scratch and refreshes it"
             rm -rf .buildcache
             mkdir -p .buildcache
             exit 0
           fi
           echo "downloaded $(du -sh .buildcache | cut -f1) from ${image}:${tag}"
+          if [ "${verified_by_script}" = "true" ]; then
+            # The ranged download already matched the sidecar against the bytes
+            # it assembled, so re-hashing the same 16 GB here would only spend
+            # minutes proving it a second time.
+            echo "the ranged download already verified the archive; skipping the second scan"
+            echo "archive: $(stat -c '%s' .buildcache/build-cache.tar.zst) bytes, sha256 $(cut -d' ' -f1 .buildcache/build-cache.sha256)"
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Verify before the build trusts it.  A present-but-damaged cache is
           # worse than none at all: it costs the transfer and then fails late.
