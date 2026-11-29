@@ -229,7 +229,9 @@ reload一次（模组反复重枚举不会反复重载网络）。首启那条�
 ├── .github/workflows/build.yml             云编译（周更 + 手动 + tag）
 ├── configs/
 │   ├── upstream.env                        上游仓库/分支/钉住 revision/目标三元组
-│   └── h5000m.config                       .config 基线（target、LuCI、中文、工具、IPv6）
+│   ├── h5000m.config                       .config 基线（target、LuCI、中文、工具、IPv6）
+│   ├── pins.env                            版本钉（sing-box），构建与门禁共读
+│   └── apk-repo-manifest.sh                apk 仓库必须能装的包清单（脚本与 CI 共读）
 ├── feeds.conf.default                      OpenWrt 官方 feeds + ddimension(wwand) feed
 ├── patches/
 │   ├── 0001-h5000m-userspace-fan-control.patch   设备树风扇策略补丁

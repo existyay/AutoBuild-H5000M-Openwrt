@@ -1289,6 +1289,15 @@ jobs:
           ok()  { echo "  OK    $1"; }
           bad() { echo "  FAIL  $1"; fail=$((fail + 1)); }
 
+          # The package lists are declared once, in configs/apk-repo-manifest.sh,
+          # and sourced by scripts/verify-apk-repo.sh as well.  They used to be
+          # copied into this step verbatim, with a comment asking the reader to
+          # keep the two in step.
+          manifest="${GITHUB_WORKSPACE:-$PWD}/configs/apk-repo-manifest.sh"
+          [ -f "$manifest" ] || { echo "::error::missing $manifest — the package lists are unreadable"; exit 1; }
+          # shellcheck disable=SC1090
+          . "$manifest"
+
           [ -x "$APK" ] || { echo "::error::no apk tool at $APK to read the index with"; exit 1; }
           [ -s "$INDEX" ] || { echo "::error::$INDEX is missing or empty"; exit 1; }
 
@@ -1313,10 +1322,7 @@ jobs:
           echo "  $(apk_ list 2>/dev/null | wc -l) packages, no official feeds configured"
           echo
           echo "=== front-ends a user may install ==="
-          for p in luci-app-passwall luci-app-passwall2 luci-app-ssr-plus luci-app-homeproxy \
-                   luci-app-nikki-rs luci-app-momo luci-app-openclash luci-app-mosdns \
-                   luci-app-nekobox luci-app-xray luci-app-hijpass luci-app-fchomo \
-                   luci-app-v2raya luci-app-adblock luci-app-adblock-fast; do
+          for p in "${FRONTENDS[@]}"; do
             if [ -n "$(apk_ list "$p" 2>/dev/null)" ]; then ok "$p"; else bad "$p is not in the built repository"; fi
           done
           echo
@@ -1324,18 +1330,12 @@ jobs:
           # The promise to the user is "本体 + 核 + 中文翻译".  A renamed or
           # dropped translation package is otherwise invisible: everything
           # else installs cleanly and the UI merely comes up in English.
-          # Kept in step with TRANSLATIONS in scripts/verify-apk-repo.sh.
-          for p in luci-i18n-passwall-zh-cn luci-i18n-passwall2-zh-cn \
-                   luci-i18n-ssr-plus-zh-cn luci-i18n-homeproxy-zh-cn \
-                   luci-i18n-nikki-rs-zh-cn luci-i18n-momo-zh-cn \
-                   luci-i18n-mosdns-zh-cn luci-i18n-hijpass-zh-cn \
-                   luci-i18n-fchomo-zh-cn luci-i18n-v2raya-zh-cn \
-                   luci-i18n-adblock-zh-cn luci-i18n-adblock-fast-zh-cn; do
+          for p in "${TRANSLATIONS[@]}"; do
             if [ -n "$(apk_ list "$p" 2>/dev/null)" ]; then ok "$p"; else bad "$p is not in the built repository"; fi
           done
           echo
           echo "=== cores and daemons, without which a front-end cannot run ==="
-          for p in xray-core mihomo sing-box mosdns nikki-rs clash-rs momo adblock adblock-fast dns2tcp ip-full ucode-mod-math; do
+          for p in "${DAEMONS[@]}"; do
             if [ -n "$(apk_ list "$p" 2>/dev/null)" ]; then ok "$p"; else bad "$p is not in the built repository"; fi
           done
           echo
@@ -1345,7 +1345,7 @@ jobs:
           # `apk add` line — when they are absent, even though busybox provides
           # awk/grep/sed/sort.  The warning is only actionable if this repository
           # actually carries the four packages.
-          for p in gawk grep sed coreutils-sort; do
+          for p in "${ADBLOCK_TOOLS[@]}"; do
             if [ -n "$(apk_ list "$p" 2>/dev/null)" ]; then ok "$p"; else bad "$p is not in the built repository"; fi
           done
           echo
@@ -1354,7 +1354,8 @@ jobs:
           # are, and only an install can show them.  A repository that carries the
           # packages but installs them anywhere else leaves the warning up on the
           # device that followed the advice, which is invisible to a presence
-          # check.  Mirrors scripts/verify-apk-repo.sh; keep the two in step.
+          # check.  The packages and the paths they must land on come from
+          # configs/apk-repo-manifest.sh, so this cannot drift from the script.
           #
           # A separate database, because $ROOT above is what the version-pin
           # reasoning depends on.  --scripts=no because the post-install scripts
@@ -1370,15 +1371,11 @@ jobs:
             printf '%s\n' "${BUILD_DIR}/${INDEX}" >"$TOOLS_ROOT/etc/apk/repositories"
             if ! "$APK" --root "$TOOLS_ROOT" --arch "$ARCH" --allow-untrusted \
                  --cache-dir "$TOOLS_ROOT/cache" --scripts=no \
-                 add gawk grep sed coreutils-sort >/dev/null 2>&1; then
-              bad "apk add gawk grep sed coreutils-sort failed against the built repository"
+                 add "${ADBLOCK_TOOLS[@]}" >/dev/null 2>&1; then
+              bad "apk add ${ADBLOCK_TOOLS[*]} failed against the built repository"
             else
-              for spec in "gawk:usr/bin/gawk usr/sbin/gawk" \
-                          "grep:usr/libexec/grep-gnu" \
-                          "sed:usr/libexec/sed-gnu" \
-                          "coreutils-sort:usr/libexec/sort-coreutils"; do
-                pkg="${spec%%:*}"
-                paths="${spec#*:}"
+              for pkg in "${ADBLOCK_TOOLS[@]}"; do
+                paths="${ADBLOCK_TOOL_PATHS[$pkg]}"
                 hit=""
                 for path in $paths; do
                   if [ -e "${TOOLS_ROOT}/${path}" ]; then hit="$path"; break; fi
@@ -1394,11 +1391,7 @@ jobs:
           rm -rf "$TOOLS_ROOT"
           echo
           echo "=== kernel modules (they must carry this kernel's vermagic) ==="
-          for p in kmod-tun kmod-inet-diag kmod-dummy kmod-nft-queue kmod-nfnetlink-queue \
-                   kmod-nft-tproxy kmod-nft-socket kmod-nft-fullcone kmod-ipt-tproxy \
-                   kmod-ipt-conntrack-extra kmod-ipt-filter kmod-netlink-diag \
-                   kmod-nf-nathelper kmod-macvlan kmod-sched-core kmod-sched-bpf \
-                   kmod-ifb kmod-tcp-bbr kmod-ipt-ipset kmod-veth; do
+          for p in "${KMODS[@]}"; do
             if [ -n "$(apk_ list "$p" 2>/dev/null)" ]; then ok "$p"; else bad "$p is not in the built repository"; fi
           done
           echo
@@ -1442,16 +1435,7 @@ jobs:
               bad "$1 does not resolve: $(printf '%s' "$err" | head -3 | tr '\n' ' ')"
             fi
           }
-          resolve luci-app-ssr-plus
-          resolve luci-app-homeproxy
-          resolve luci-app-passwall
-          resolve luci-app-passwall2
-          resolve luci-app-nikki-rs
-          resolve luci-app-momo
-          resolve luci-app-openclash
-          resolve luci-app-mosdns
-          resolve luci-app-nekobox
-          resolve luci-app-adblock-fast
+          for p in "${RESOLVE[@]}"; do resolve "$p"; done
           echo
           echo "=== and each one actually pulls a core ==="
           # Resolving is not enough: luci-app-ssr-plus resolved fine on the
@@ -1468,17 +1452,9 @@ jobs:
               bad "$pkg does not pull $core"
             fi
           }
-          require_core luci-app-ssr-plus   xray-core
-          require_core luci-app-ssr-plus   mihomo
-          require_core luci-app-passwall   xray-core
-          require_core luci-app-passwall   sing-box
-          require_core luci-app-passwall2  xray-core
-          require_core luci-app-passwall2  sing-box
-          require_core luci-app-homeproxy  sing-box
-          require_core luci-app-nikki-rs   nikki-rs
-          require_core luci-app-nikki-rs   clash-rs
-          require_core luci-app-momo       momo
-          require_core luci-app-adblock-fast adblock-fast
+          for p in "${!REQUIRED_CORES[@]}"; do
+            for core in ${REQUIRED_CORES[$p]}; do require_core "$p" "$core"; done
+          done
           echo
           if [ "$fail" -ne 0 ]; then
             echo "::error::$fail repository check(s) failed — the published repository would not be installable"
