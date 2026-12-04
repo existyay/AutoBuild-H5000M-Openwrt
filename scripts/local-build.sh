@@ -2596,6 +2596,7 @@ install_proxy_repos() {
 		https://github.com/Thaolga/openwrt-nekobox.git main \
 		sing-box mihomo
 	fix_nekobox_release
+	fix_tuic_client_patch
 
 	install_optional_external "ENABLE_PROXY_REPOS / ENABLE_REPO_PACKAGES" \
 		luci-app-xray https://github.com/yichya/luci-app-xray.git master
@@ -2637,6 +2638,45 @@ fix_nekobox_release() {
 
 	sed -i 's/^PKG_RELEASE:=rc14$/PKG_RELEASE:=1/' "$mk"
 	log "  fixed luci-app-nekobox PKG_RELEASE (upstream rc14 becomes apk-invalid -rrc14)"
+	return 0
+}
+
+# helloworld's tuic-client still carries a patch for the 1.7.x source layout, but
+# the package was moved to 2.1.0 on 2026-12-02, and that release is a cargo
+# workspace: the file the patch edits is now `crates/tuic-client/src/main.rs`,
+# not `tuic-client/src/main.rs`.  `patch` therefore finds no target and the
+# whole build stops with
+#
+#   can't find file to patch at input line 3
+#   Patch failed!  Please fix .../tuic-client/patches/001-Fix-rust-stable-build.patch!
+#   ERROR: package/luci-app-ssr-plus/tuic-client failed to build.
+#
+# The patch is also obsolete on its own terms: it only removed `#![feature(ip)]`
+# so the crate would compile on stable Rust, and 2.1.0 has neither that attribute
+# anywhere in the tree nor a nightly toolchain requirement (its
+# rust-toolchain.toml pins `channel = "stable"`).  So the correct repair is to
+# drop the patch, not to re-cut it for the new path — re-cutting it would apply a
+# deletion for a line that no longer exists.
+#
+# Guarded on the version AND on the old path still being absent, so this stops
+# firing by itself the moment upstream drops the patch or fixes the layout, and
+# never masks a future 2.1.x that reintroduces `tuic-client/src/`.
+fix_tuic_client_patch() {
+	local dir="${SRC}/package/luci-app-ssr-plus/tuic-client"
+	local mk="$dir/Makefile"
+	local p="$dir/patches/001-Fix-rust-stable-build.patch"
+
+	[ -f "$mk" ] && [ -f "$p" ] || return 0
+	grep -q '^PKG_VERSION:=2\.' "$mk" || return 0
+
+	# Only when the patch really cannot apply: if upstream re-cut it for the
+	# workspace layout, leave it alone.
+	if grep -q 'a/crates/tuic-client/src/main.rs' "$p"; then
+		return 0
+	fi
+
+	rm -f "$p"
+	log "  dropped luci-app-ssr-plus/tuic-client 001-Fix-rust-stable-build.patch (2.x moved the source to crates/, patch is obsolete)"
 	return 0
 }
 
