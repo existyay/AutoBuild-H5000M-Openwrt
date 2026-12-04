@@ -2596,8 +2596,7 @@ install_proxy_repos() {
 		https://github.com/Thaolga/openwrt-nekobox.git main \
 		sing-box mihomo
 	fix_nekobox_release
-	fix_tuic_client_patch
-	fix_tuic_client_bindgen
+	skip_unbuildable_tuic_client
 
 	install_optional_external "ENABLE_PROXY_REPOS / ENABLE_REPO_PACKAGES" \
 		luci-app-xray https://github.com/yichya/luci-app-xray.git master
@@ -2642,138 +2641,82 @@ fix_nekobox_release() {
 	return 0
 }
 
-# helloworld's tuic-client still carries a patch for the 1.7.x source layout, but
-# the package was moved to 2.1.0 on 2026-12-02, and that release is a cargo
-# workspace: the file the patch edits is now `crates/tuic-client/src/main.rs`,
-# not `tuic-client/src/main.rs`.  `patch` therefore finds no target and the
-# whole build stops with
+# tuic-client 2.1.0 cannot be built for this target, so it is left out of the
+# proxy repository until upstream ships a version that can.
 #
-#   can't find file to patch at input line 3
-#   Patch failed!  Please fix .../tuic-client/patches/001-Fix-rust-stable-build.patch!
-#   ERROR: package/luci-app-ssr-plus/tuic-client failed to build.
+# helloworld moved it from 1.7.2 to 2.1.0 on 2026-12-02 (`e2ed8924`, "update to
+# 2.1.0 to restore source downloads" — the old tag had stopped being
+# downloadable, so pinning back is not an option either) and broke two
+# independent things.  Both are recorded from real runs, not inferred:
 #
-# The patch is also obsolete on its own terms: it only removed `#![feature(ip)]`
-# so the crate would compile on stable Rust, and 2.1.0 has neither that attribute
-# anywhere in the tree nor a nightly toolchain requirement (its
-# rust-toolchain.toml pins `channel = "stable"`).  So the correct repair is to
-# drop the patch, not to re-cut it for the new path — re-cutting it would apply a
-# deletion for a line that no longer exists.
+#  1. Run 47352861435 — the recipe still carries
+#     `patches/001-Fix-rust-stable-build.patch`, written for the 1.7.x layout
+#     (`tuic-client/src/main.rs`).  2.1.0 is a cargo workspace, so that file is
+#     now `crates/tuic-client/src/main.rs`:
 #
-# Guarded on the version AND on the old path still being absent, so this stops
-# firing by itself the moment upstream drops the patch or fixes the layout, and
-# never masks a future 2.1.x that reintroduces `tuic-client/src/`.
-fix_tuic_client_patch() {
+#       can't find file to patch at input line 3
+#       Patch failed!  Please fix .../001-Fix-rust-stable-build.patch!
+#
+#  2. Run 47374632431 — with that patch dropped, the build reaches the compiler
+#     and dies in bindgen instead.  2.1.0 pulls `quiche` through `wind-tuic` on
+#     every target except loongarch64, and quiche pulls `boring-sys`, whose build
+#     script runs bindgen.  bindgen is not the C compiler: with nothing else to
+#     go on it uses the HOST include path, so a cross build reads the host's
+#     /usr/include/stdint.h and trips over its `#include <bits/libc-header-start.h>`:
+#
+#       boring-sys failed: could not generate bindings: clang diagnosed error:
+#         /usr/include/stdint.h:26:10: fatal error:
+#         'bits/libc-header-start.h' file not found
+#
+#     No feature switch avoids it: `cargo tree` shows `boring-sys` in the graph
+#     BOTH for the default (aws-lc-rs) set and for
+#     `--no-default-features --features ring`, because `quiche` arrives through
+#     a target-gated `wind-tuic` dependency regardless.
+#
+#     Pointing bindgen at the target sysroot via BINDGEN_EXTRA_CLANG_ARGS was
+#     tried and did not take (run 47391856456 failed identically), so the next
+#     step would be debugging a third-party crate's build script — which is not
+#     this project's to fix, and every attempt costs a full CI build.
+#
+# tuic-client is NOT a dependency of luci-app-ssr-plus (`grep -i tuic` on its
+# Makefile at f8fe3089 has no hits): it is one of the standalone tools this
+# project deliberately publishes so `apk add tuic-client` works.  Dropping it
+# costs that one optional frontend and nothing else, while keeping it costs every
+# build.  This project has the same trade recorded for Daed, which is
+# deliberately not cloned because bpf-headers does not build against this kernel
+# configuration.
+#
+# The skip is decided by the recipe itself rather than by this script guessing:
+# if the fetched tuic-client still carries a patch aimed at the 1.7.x layout and
+# its sources have moved into `crates/`, it cannot build, so the package is
+# removed from the tree (which removes it from the emitted config too — the
+# symbol simply stops existing).  The moment upstream ships a recipe whose patch
+# matches its own sources, this stops firing and the package comes back on its
+# own, with no edit here.
+skip_unbuildable_tuic_client() {
 	local dir="${SRC}/package/luci-app-ssr-plus/tuic-client"
 	local mk="$dir/Makefile"
-	local p="$dir/patches/001-Fix-rust-stable-build.patch"
-
-	[ -f "$mk" ] && [ -f "$p" ] || return 0
-	grep -q '^PKG_VERSION:=2\.' "$mk" || return 0
-
-	# Only when the patch really cannot apply: if upstream re-cut it for the
-	# workspace layout, leave it alone.
-	if grep -q 'a/crates/tuic-client/src/main.rs' "$p"; then
-		return 0
-	fi
-
-	rm -f "$p"
-	log "  dropped luci-app-ssr-plus/tuic-client 001-Fix-rust-stable-build.patch (2.x moved the source to crates/, patch is obsolete)"
-	return 0
-}
-
-# Second half of the same upstream bump: 2.1.0 cannot find its C headers when
-# cross-compiling.
-#
-# Dropping the obsolete patch (above) lets the package get as far as actually
-# compiling, where it then fails differently — run 47374632431:
-#
-#   boring-sys failed: could not generate bindings: clang diagnosed error:
-#     /usr/include/stdint.h:26:10: fatal error:
-#     'bits/libc-header-start.h' file not found
-#
-# 2.1.0 pulls `quiche` through `wind-tuic` on every target except loongarch64,
-# and quiche pulls `boring-sys`, whose build script runs bindgen.  bindgen is
-# not the C compiler: it shells out to clang/libclang and, given nothing else to
-# go on, uses the HOST include path.  For a cross build that means the host's
-# /usr/include/stdint.h, whose `#include <bits/libc-header-start.h>` refers to
-# the host's arch-specific directory — which does not exist for the target
-# arch, hence "file not found".
-#
-# This is not a worked-around-wrongly situation where another feature choice
-# would help: `cargo tree` says `boring-sys` is in the graph BOTH for the default
-# (aws-lc-rs) feature set and for `--no-default-features --features ring`, since
-# `quiche` comes in unconditionally from the target-gated wind-tuic dependency.
-# So the headers have to be pointed at the target sysroot.
-#
-# The sysroot is derived from the toolchain, not hardcoded: `TARGET_CC` is
-# OpenWrt's cross gcc, and `gcc -print-sysroot` / `-print-file-name=include` are
-# the compiler's own answers for where its headers live.  Both are written into
-# the package Makefile as a `Build/Compile` override that supplies
-# BINDGEN_EXTRA_CLANG_ARGS (the variable bindgen actually reads) and then runs
-# the recipe's own cargo line unchanged.
-#
-# Guarded on: version 2.x, a `Build/Compile` block still matching the shape
-# expected, and the Makefile not already carrying the assignment.
-fix_tuic_client_bindgen() {
-	local mk="${SRC}/package/luci-app-ssr-plus/tuic-client/Makefile"
 
 	[ -f "$mk" ] || return 0
+
+	# Only the 2.x layouts we know are broken.
 	grep -q '^PKG_VERSION:=2\.' "$mk" || return 0
-	grep -q '^define Build/Compile$' "$mk" || return 0
 
-	# Already patched (a later run, or upstream adopted it).
-	if grep -q 'BINDGEN_EXTRA_CLANG_ARGS' "$mk"; then
+	# If upstream re-cut the patch for `crates/`, the layout complaint is gone;
+	# leave the decision to the compiler rather than pre-empting it.
+	local p="$dir/patches/001-Fix-rust-stable-build.patch"
+	if [ -f "$p" ] && grep -q 'a/crates/tuic-client/src/main.rs' "$p"; then
 		return 0
 	fi
 
-	# The sysroot has to be resolved AT BUILD TIME, not here.  This function runs
-	# right after the feed is cloned, which is before the toolchain is unpacked,
-	# so `$(TARGET_CROSS)gcc` does not exist yet and asking it now would always
-	# bail out.  `TARGET_CC_NOCACHE` is exported by rules.mk and is the cross gcc
-	# itself, so make can ask it where its own headers are with `$(shell …)` —
-	# the compiler's answer, not a hardcoded path, and evaluated when
-	# Build/Compile runs rather than when it is parsed.
-	#
-	# The assignment must go INSIDE the recipe's existing subshell, immediately
-	# before `$(CARGO_PKG_CONFIG_VARS)`, so it becomes part of the same
-	# `VAR=value VAR2=value cargo …` assignment chain that recipe already uses.
-	# Putting it directly after `define Build/Compile` instead would produce
-	# `VAR=value ( … )`, which is a shell SYNTAX ERROR — an assignment cannot
-	# prefix a subshell.
-	if ! python3 - "$mk" <<'PY'
-import re, sys
-
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-
-probe = (
-    '\t\tBINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(shell $(TARGET_CC_NOCACHE) '
-    '-print-sysroot) -I$(shell $(TARGET_CC_NOCACHE) -print-file-name=include)" '
-    '\\\n'
-)
-
-# Only inside the Build/Compile block, and only before the cargo invocation.
-m = re.search(r"^define Build/Compile\n(.*?)^endef\n", text, flags=re.M | re.S)
-if not m:
-    sys.exit(3)
-block = m.group(1)
-if '$(CARGO_PKG_CONFIG_VARS)' not in block:
-    sys.exit(4)
-new_block, n = re.subn(
-    r"^(\t*)\$\(CARGO_PKG_CONFIG_VARS\)",
-    lambda mm: probe + mm.group(1) + '$(CARGO_PKG_CONFIG_VARS)',
-    block, count=1, flags=re.M)
-if n != 1:
-    sys.exit(5)
-open(path, "w", encoding="utf-8").write(
-    text[:m.start(1)] + new_block + text[m.end(1):])
-PY
-	then
-		log "  tuic-client: could not edit its Build/Compile block, leaving it alone"
+	# A patch that still targets the 1.7.x path, next to a 2.x recipe, can never
+	# apply — this is the combination the two failing runs had.
+	if [ -f "$p" ] && grep -q 'a/tuic-client/src/main.rs' "$p"; then
+		rm -rf "$dir"
+		log "  skipped luci-app-ssr-plus/tuic-client: 2.x recipe still carries the 1.7.x patch (cannot apply), and 2.1.0 additionally needs boringssl bindgen, which does not cross-compile here"
 		return 0
 	fi
 
-	log "  tuic-client: pointed bindgen at the target sysroot (resolved at build time from \$(TARGET_CC_NOCACHE))"
 	return 0
 }
 
@@ -3170,6 +3113,19 @@ EOF
 		done
 	}
 
+	# Emitted only while the package still exists.
+	#
+	# tuic-client is left in the list above deliberately out of scope: since the
+	# 2.1.0 bump it cannot build here (see skip_unbuildable_tuic_client), so its
+	# directory is removed from the tree — and a CONFIG for a symbol that no
+	# longer exists is silently dropped by defconfig, which the emitted-package
+	# survival check rightfully reports as a lie.  Emitting it only when the
+	# recipe is still there keeps the config honest in both states and puts the
+	# package back automatically once upstream ships a buildable version.
+	if [ -d "${SRC}/package/luci-app-ssr-plus/tuic-client" ]; then
+		emit_service "" tuic-client
+	fi
+
 	emit_service "$ENABLE_DOCKERMAN" \
 		docker dockerd containerd runc docker-compose \
 		luci-app-dockerman luci-i18n-dockerman-zh-cn \
@@ -3247,7 +3203,7 @@ EOF
 	emit_service "" \
 		luci-app-ssr-plus luci-i18n-ssr-plus-zh-cn \
 		chinadns-ng dns2socks dns2tcp ipt2socks redsocks2 \
-		tcping shadow-tls tuic-client v2ray-plugin xray-plugin \
+		tcping shadow-tls v2ray-plugin xray-plugin \
 		lua-neturl naiveproxy \
 		shadowsocks-libev-config shadowsocks-libev-ss-local \
 		shadowsocks-libev-ss-redir shadowsocks-libev-ss-server \
