@@ -1830,7 +1830,6 @@ download.pl ... "x" || ( dl_github_archive.py ... || ( git clone 固定 commit �
 看似合理、实则破坏了它内部状态机的值。
 
 ### 结论
-### 结论
 
 | 路径 | 结论 |
 | --- | --- |

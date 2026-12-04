@@ -1511,8 +1511,21 @@ unsigned int nf_nat_fullcone_ipv4(struct sk_buff *skb, unsigned int hooknum,
 
 	WARN_ON(!(hooknum == NF_INET_POST_ROUTING || hooknum == NF_INET_PRE_ROUTING));
 
-	memset(&newrange.min_addr, 0, sizeof(newrange.min_addr));
-	memset(&newrange.max_addr, 0, sizeof(newrange.max_addr));
+	/* Zero the WHOLE range, not just the two address unions.
+	 *
+	 * `struct nf_nat_range2` carries `base_proto` after `max_proto`, and
+	 * nf_nat_core's per-protocol helpers read it whenever
+	 * NF_NAT_RANGE_PROTO_OFFSET is set (nf_nat_core.c:
+	 * `off = (ntohs(*keyptr) - ntohs(range->base_proto.all))`, the same
+	 * expression in nf_nat_proto_udp.c / nf_nat_proto_tcp.c).  A stack
+	 * `newrange` with only min_addr/max_addr cleared therefore carries
+	 * uninitialised stack into that subtraction.  Upstream fixed exactly
+	 * this class of bug in 6.18.66 (`netfilter: nat: zero newrange before
+	 * filling it in`, c4488133) in nf_nat_masquerade.c and xt_NETMAP.c;
+	 * this file still had the pre-fix form.  A whole-struct memset is a
+	 * no-op for the fields assigned below and the fix for the ones that
+	 * are not. */
+	memset(&newrange, 0, sizeof(newrange));
 	newrange.flags = range->flags | NF_NAT_RANGE_MAP_IPS;
 	newrange.min_proto = range->min_proto;
 	newrange.max_proto = range->max_proto;
@@ -1567,8 +1580,9 @@ unsigned int nf_nat_fullcone_ipv6(struct sk_buff *skb, unsigned int hooknum,
 
 	WARN_ON(!(hooknum == NF_INET_POST_ROUTING || hooknum == NF_INET_PRE_ROUTING));
 
-	memset(&newrange.min_addr, 0, sizeof(newrange.min_addr));
-	memset(&newrange.max_addr, 0, sizeof(newrange.max_addr));
+	/* Same reason as nf_nat_fullcone_ipv4() above: clear the whole range,
+	 * `base_proto` included. */
+	memset(&newrange, 0, sizeof(newrange));
 	newrange.flags = range->flags | NF_NAT_RANGE_MAP_IPS;
 	newrange.min_proto = range->min_proto;
 	newrange.max_proto = range->max_proto;
