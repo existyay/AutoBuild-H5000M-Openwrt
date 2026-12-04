@@ -464,6 +464,75 @@ check_tree_patches() {
 		sed 's/^/        /' "$WORK/ga.err" >&2
 		drift "$(basename "$p")：git apply --check 失败 —— 它碰的树内文件已被上游改动。"
 	done
+
+	check_embedded_patch_copies
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# 3b) 顶层补丁里"整份嵌入"的本地补丁副本必须与源文件逐字节一致
+# ---------------------------------------------------------------------------
+# `patches/0002-h5000m-mt76-txwi-fix.patch` 不是对上游的补丁，而是一个新建文件
+# 的补丁：它把 `mt76-patches/100-mt7996-always-fill-txwi.patch` 整份拷进
+# `package/kernel/mt76/patches/` 里（因为顶层 `patches/` 只能改树内已有文件，
+# 而 mt76 的子补丁目录必须由包自己带上）。于是同一个补丁有两份字节，而上面那段
+# 只验"打得进去"，不验"两份说的是同一件事"。
+#
+# 后果不是构建失败而是静默偏移：有人修了 `mt76-patches/100`（这一份是
+# check_git_packages 真正打到 mt76 快照上、验证过意图的那一份），却忘了重做
+# `0002`，于是真正构建出来的镜像里跑的是旧的那份；反过来也一样。两种都不会被
+# 任何现有门禁看见。这里把"新建文件"型顶层补丁的 + 侧正文还原出来，与它声明的
+# 源文件比对。
+#
+# 还原方法：diff 的 + 侧每行去掉首个 `+` 就是被新建文件的完整内容，其中内层补丁
+# 自己的 `+++ b/...` 在外层会写成 `++++ b/...`（`+++` 前又加了一个 `+`），所以
+# 不能简单过滤以 `+++` 开头的行 —— 那会把内层的文件头吃掉。判据是"该 + 侧正文
+# 的末行之后就是补丁声明的文件名"。
+# 还原方法：把 0002 应用到一个空 git 树，它新建出来的文件就是嵌入副本本身，再
+# 与 `mt76-patches/100` 逐字节比。手写解析 + 侧也能做，但内层补丁自己的
+# `+++ b/mt7996/mac.c` 在外层会变成 `++++ b/…`，反而比 `git apply` 更容易写错。
+check_embedded_patch_copies() {
+	printf '\n== 顶层补丁里嵌入的本地补丁副本
+'
+	local p tgt body decompressed=""
+	p="$ROOT_DIR/patches/0002-h5000m-mt76-txwi-fix.patch"
+	[ -f "$p" ] || {
+		log "没有 0002，跳过（这一项只针对 mt76 那份嵌入副本）"
+		return 0
+	}
+	[ -f "$ROOT_DIR/mt76-patches/100-mt7996-always-fill-txwi.patch" ] || {
+		unverified "缺 mt76-patches/100-mt7996-always-fill-txwi.patch，无法比对 0002 的副本"
+		return 0
+	}
+
+	# 用 git 取出 0002 新建出来的那个文件，比手写解析 + 侧更稳。
+	if ! git -C "$ROOT_DIR" apply --numstat "$p" >/dev/null 2>&1; then
+		unverified "$(basename "$p") 连 numstat 都算不出，这一项的判定不可信"
+		return 0
+	fi
+	tgt="$(git -C "$ROOT_DIR" apply --numstat "$p" 2>/dev/null | awk '{print $3}' | head -1)"
+	if [ -z "$tgt" ]; then
+		unverified "认不出 $(basename "$p") 新建的是哪个文件"
+		return 0
+	fi
+
+	# 把 0002 应用到一棵空树上，得到它新建文件的真实内容，再与 mt76-patches/100 比。
+	rm -rf "$WORK/embed"
+	mkdir -p "$WORK/embed"
+	if ! (cd "$WORK/embed" && git init -q . && git apply "$p" 2>"$WORK/embed.err"); then
+		sed 's/^/        /' "$WORK/embed.err" >&2 || true
+		unverified "$(basename "$p") 在空树上应用失败，无法取出嵌入副本"
+		return 0
+	fi
+
+	if cmp -s "$WORK/embed/$tgt" "$ROOT_DIR/mt76-patches/100-mt7996-always-fill-txwi.patch"; then
+		log "OK    0002 里嵌的那份与 mt76-patches/100 逐字节一致"
+		return 0
+	fi
+
+	decompressed="$(diff -u "$ROOT_DIR/mt76-patches/100-mt7996-always-fill-txwi.patch" "$WORK/embed/$tgt" | head -40 || true)"
+	printf '%s\n' "$decompressed" | sed 's/^/        /' >&2
+	drift "0002-h5000m-mt76-txwi-fix.patch 里嵌的副本与 mt76-patches/100 已经不一致 —— 其中一份改了另一份没跟上，构建实际用的是 0002 那份。"
 	return 0
 }
 
@@ -1182,6 +1251,9 @@ self_test_installer() {
 	cp -r "$fix/src" "$fix/src2"
 	rc=0
 	(
+		# shellcheck disable=SC2034  # SRC is read by install_nftables_patches,
+		# which is source'd on the next line and lives in local-build.sh — the
+		# checker cannot see across that boundary.
 		SRC="$fix/src2"
 		ROOT_DIR="$fake"
 		. "$fn"
