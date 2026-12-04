@@ -1251,6 +1251,9 @@ self_test_installer() {
 	cp -r "$fix/src" "$fix/src2"
 	rc=0
 	(
+		# shellcheck disable=SC2034  # SRC is read by install_nftables_patches,
+		# which is source'd on the next line and lives in local-build.sh — the
+		# checker cannot see across that boundary.
 		SRC="$fix/src2"
 		ROOT_DIR="$fake"
 		. "$fn"
