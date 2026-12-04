@@ -2597,6 +2597,7 @@ install_proxy_repos() {
 		sing-box mihomo
 	fix_nekobox_release
 	fix_tuic_client_patch
+	fix_tuic_client_bindgen
 
 	install_optional_external "ENABLE_PROXY_REPOS / ENABLE_REPO_PACKAGES" \
 		luci-app-xray https://github.com/yichya/luci-app-xray.git master
@@ -2677,6 +2678,102 @@ fix_tuic_client_patch() {
 
 	rm -f "$p"
 	log "  dropped luci-app-ssr-plus/tuic-client 001-Fix-rust-stable-build.patch (2.x moved the source to crates/, patch is obsolete)"
+	return 0
+}
+
+# Second half of the same upstream bump: 2.1.0 cannot find its C headers when
+# cross-compiling.
+#
+# Dropping the obsolete patch (above) lets the package get as far as actually
+# compiling, where it then fails differently — run 47374632431:
+#
+#   boring-sys failed: could not generate bindings: clang diagnosed error:
+#     /usr/include/stdint.h:26:10: fatal error:
+#     'bits/libc-header-start.h' file not found
+#
+# 2.1.0 pulls `quiche` through `wind-tuic` on every target except loongarch64,
+# and quiche pulls `boring-sys`, whose build script runs bindgen.  bindgen is
+# not the C compiler: it shells out to clang/libclang and, given nothing else to
+# go on, uses the HOST include path.  For a cross build that means the host's
+# /usr/include/stdint.h, whose `#include <bits/libc-header-start.h>` refers to
+# the host's arch-specific directory — which does not exist for the target
+# arch, hence "file not found".
+#
+# This is not a worked-around-wrongly situation where another feature choice
+# would help: `cargo tree` says `boring-sys` is in the graph BOTH for the default
+# (aws-lc-rs) feature set and for `--no-default-features --features ring`, since
+# `quiche` comes in unconditionally from the target-gated wind-tuic dependency.
+# So the headers have to be pointed at the target sysroot.
+#
+# The sysroot is derived from the toolchain, not hardcoded: `TARGET_CC` is
+# OpenWrt's cross gcc, and `gcc -print-sysroot` / `-print-file-name=include` are
+# the compiler's own answers for where its headers live.  Both are written into
+# the package Makefile as a `Build/Compile` override that supplies
+# BINDGEN_EXTRA_CLANG_ARGS (the variable bindgen actually reads) and then runs
+# the recipe's own cargo line unchanged.
+#
+# Guarded on: version 2.x, a `Build/Compile` block still matching the shape
+# expected, and the Makefile not already carrying the assignment.
+fix_tuic_client_bindgen() {
+	local mk="${SRC}/package/luci-app-ssr-plus/tuic-client/Makefile"
+
+	[ -f "$mk" ] || return 0
+	grep -q '^PKG_VERSION:=2\.' "$mk" || return 0
+	grep -q '^define Build/Compile$' "$mk" || return 0
+
+	# Already patched (a later run, or upstream adopted it).
+	if grep -q 'BINDGEN_EXTRA_CLANG_ARGS' "$mk"; then
+		return 0
+	fi
+
+	# The sysroot has to be resolved AT BUILD TIME, not here.  This function runs
+	# right after the feed is cloned, which is before the toolchain is unpacked,
+	# so `$(TARGET_CROSS)gcc` does not exist yet and asking it now would always
+	# bail out.  `TARGET_CC_NOCACHE` is exported by rules.mk and is the cross gcc
+	# itself, so make can ask it where its own headers are with `$(shell …)` —
+	# the compiler's answer, not a hardcoded path, and evaluated when
+	# Build/Compile runs rather than when it is parsed.
+	#
+	# The assignment must go INSIDE the recipe's existing subshell, immediately
+	# before `$(CARGO_PKG_CONFIG_VARS)`, so it becomes part of the same
+	# `VAR=value VAR2=value cargo …` assignment chain that recipe already uses.
+	# Putting it directly after `define Build/Compile` instead would produce
+	# `VAR=value ( … )`, which is a shell SYNTAX ERROR — an assignment cannot
+	# prefix a subshell.
+	if ! python3 - "$mk" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+
+probe = (
+    '\t\tBINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(shell $(TARGET_CC_NOCACHE) '
+    '-print-sysroot) -I$(shell $(TARGET_CC_NOCACHE) -print-file-name=include)" '
+    '\\\n'
+)
+
+# Only inside the Build/Compile block, and only before the cargo invocation.
+m = re.search(r"^define Build/Compile\n(.*?)^endef\n", text, flags=re.M | re.S)
+if not m:
+    sys.exit(3)
+block = m.group(1)
+if '$(CARGO_PKG_CONFIG_VARS)' not in block:
+    sys.exit(4)
+new_block, n = re.subn(
+    r"^(\t*)\$\(CARGO_PKG_CONFIG_VARS\)",
+    lambda mm: probe + mm.group(1) + '$(CARGO_PKG_CONFIG_VARS)',
+    block, count=1, flags=re.M)
+if n != 1:
+    sys.exit(5)
+open(path, "w", encoding="utf-8").write(
+    text[:m.start(1)] + new_block + text[m.end(1):])
+PY
+	then
+		log "  tuic-client: could not edit its Build/Compile block, leaving it alone"
+		return 0
+	fi
+
+	log "  tuic-client: pointed bindgen at the target sysroot (resolved at build time from \$(TARGET_CC_NOCACHE))"
 	return 0
 }
 
