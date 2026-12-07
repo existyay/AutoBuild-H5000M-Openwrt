@@ -1094,18 +1094,45 @@ jobs:
             "h5000m.config documents the eBPF switch"
 
           # The acceleration page owns the kernel-side prerequisites and reports
-          # readiness; the actual on/off stays with Nikki-RS via a tristate.
+          # readiness.  The on/off itself is NOT here any more: Nikki-RS's own
+          # eBPF page owns nikki-rs.ebpf.enabled, luci-app-firewall's Zones page
+          # owns the two offload keys, and kmod-tcp-bbr owns the BBR drop-in.
+          # Every one of those was a second control over someone else's setting.
           accel=local-packages/luci-app-h5000m-accel
-          want "$accel/root/etc/config/h5000m_accel" 'ebpf_proxy' \
-            "the accel config has the eBPF option"
+          reject "$accel/root/etc/config/h5000m_accel" "^[[:space:]]*option (ebpf_proxy|bbr|flow_offload|flow_offload_hw)" \
+            "the accel config stores no switch another package owns"
+          reject "$accel/root/usr/sbin/h5000m-accel" 'uci -q set .*nikki-rs\.ebpf' \
+            "the accel applier does not write Nikki-RS's eBPF switch"
+          # The preload has to stay: the modules reach the kernel through
+          # /etc/modules.d + kmodloader, so a system that installed the package
+          # without re-running /etc/init.d/boot would otherwise attach-fail.
           want "$accel/root/usr/sbin/h5000m-accel" 'cls_bpf' \
             "the accel apply script loads cls_bpf"
           want "$accel/root/usr/sbin/h5000m-accel" 'modprobe veth' \
             "the accel apply script loads veth"
-          want "$accel/root/usr/sbin/h5000m-accel" 'net.ipv4.tcp_congestion_control=bbr' \
-            "the accel applier makes bbr survive a reboot (sysctl.d drop-in)"
-          want "$accel/root/etc/modules.d/tcp_bbr" 'tcp_bbr' \
-            "tcp_bbr is loaded before /etc/init.d/sysctl applies the drop-in"
+          want "$accel/root/usr/sbin/h5000m-accel" 'preload_ebpf_modules' \
+            "the TC preload survived the switch removal (Nikki-RS needs the modules)"
+          # BBR: kmod-tcp-bbr ships /etc/sysctl.d/12-tcp-bbr.conf AND its own
+          # /etc/modules.d/tcp-bbr.  Both were duplicated here, and a duplicate
+          # modules.d entry hides an upstream rename from us forever.
+          # Discriminator: a drop-in's *content* is always a single-quoted
+          # literal in the script source — `printf '%s\n' '<key>=<val>' >"$FILE"`
+          # — while sysctl's argv is not.  Two legitimate unquoted mentions must
+          # keep working: the comments explaining who owns BBR, and the one-shot
+          # `sysctl -qw` that re-applies upstream's value after the stale file is
+          # removed.  The quote is written as [[:punct:]] so this YAML line needs
+          # no shell-quoting gymnastics; [[:punct:]] matches `'` and nothing the
+          # legitimate uses contain.
+          reject "$accel/root/usr/sbin/h5000m-accel" "^[^#]*[[:punct:]]net\.ipv4\.tcp_congestion_control=" \
+            "the accel applier writes no BBR drop-in content (kmod-tcp-bbr owns it)"
+          if [ -e "$accel/root/etc/modules.d/tcp_bbr" ]; then
+            echo "  FAIL  tcp_bbr is duplicated; kmod-tcp-bbr already ships /etc/modules.d/tcp-bbr"
+            fail=1
+          else
+            echo "  OK    no duplicate tcp_bbr modules.d entry"
+          fi
+          want "$accel/root/usr/sbin/h5000m-accel" 'RETIRED_BBR_DROPIN' \
+            "the applier retires a legacy BBR drop-in left by an upgrade"
           want "$accel/root/usr/sbin/h5000m-accel-status" 'ebpf_kernel' \
             "the accel status script reports eBPF readiness"
           want "$accel/root/usr/sbin/h5000m-accel-status" 'ls -d /sys/module/nf_flow_table' \
@@ -1116,8 +1143,8 @@ jobs:
             "the accel status script reports the eBPF datapath interface"
           want "$accel/htdocs/luci-static/resources/view/h5000m/accel.js" 'ebpf_datapath' \
             "the accel page distinguishes datapath-up from log-confirmed attach"
-          want "$accel/htdocs/luci-static/resources/view/h5000m/accel.js" 'ebpf_proxy' \
-            "the accel page exposes the eBPF option"
+          reject "$accel/htdocs/luci-static/resources/view/h5000m/accel.js" "form\.ListValue, 'ebpf_proxy'" \
+            "the accel page no longer offers an eBPF on/off control"
           want "$accel/Makefile" 'kmod-sched-bpf' \
             "the accel package depends on the TC BPF module"
           want "$accel/Makefile" 'kmod-veth' \
