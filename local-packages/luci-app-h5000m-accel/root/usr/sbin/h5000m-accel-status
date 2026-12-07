@@ -6,10 +6,12 @@
 conf_get() { uci -q get "h5000m_accel.settings.$1" 2>/dev/null || echo ''; }
 fw_get() { uci -q get "firewall.@defaults[0].$1" 2>/dev/null || echo ''; }
 
-echo "profile=$(conf_get profile)"
-echo "flow_offload=$(conf_get flow_offload)"
-echo "flow_offload_hw=$(conf_get flow_offload_hw)"
-echo "bbr=$(conf_get bbr)"
+# The offload switches and BBR are NOT read from h5000m_accel: this package no
+# longer stores or writes them.  Offload belongs to luci-app-firewall's Zones
+# page and BBR to kmod-tcp-bbr's /etc/sysctl.d/12-tcp-bbr.conf, so the only
+# truthful source is the one that decides — /etc/config/firewall and the live
+# sysctl.  Reporting a copy of our own would let this page drift out of step
+# with the page that actually owns the setting.
 
 # Effective firewall state — this is what decides whether offload happens.
 echo "fw_flow_offloading=$(fw_get flow_offloading)"

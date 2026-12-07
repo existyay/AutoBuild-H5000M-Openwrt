@@ -356,8 +356,13 @@ config ebpf 'ebpf'
 EOF
 	# The applier refuses to touch the firewall before this section exists, and
 	# the eBPF path is left to Nikki-RS by the 'keep' default.
+	#
+	# No profile / flow_offload / bbr keys: the applier does not read or write
+	# them any more (offload belongs to luci-app-firewall's Zones page, BBR to
+	# kmod-tcp-bbr's own /etc/sysctl.d/12-tcp-bbr.conf).  Seeding them would test
+	# a contract that no longer exists.
 	printf "config defaults\n\toption input 'REJECT'\n" >"$WORK/config/firewall"
-	printf "config settings 'settings'\n\toption profile 'compat'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
+	printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
 }
 
 # Count tokens, not lines: counting lines would itself encode the bug this test
@@ -397,32 +402,54 @@ else
 fi
 check "check-bypass reports nothing missing once repaired" "" "$(sh "$WORK/accel" check-bypass)"
 
+# The applier must not write the offload keys any more.  Those two belong to
+# luci-app-firewall's Zones page (one tristate writing exactly
+# firewall.@defaults[0].flow_offloading / _hw); while this applier also wrote
+# them, the two UIs disagreed — and h5000m-firstboot wrote them a third time.
+# Asserting their absence is what stops a future edit from quietly bringing the
+# conflict back.
+run_script 'accel apply (must not touch the offload keys)' sh "$WORK/accel" apply
+for knob in flow_offloading flow_offloading_hw; do
+	if [ -n "$(uci -q get "firewall.@defaults[0].${knob}" 2>/dev/null)" ]; then
+		bad "the applier wrote firewall.${knob}, which luci-app-firewall owns"
+	else
+		ok "the applier leaves firewall.${knob} alone (upstream Zones page owns it)"
+	fi
+done
+
 seed_ebpf 0
 run_script 'accel apply (eBPF disabled)' sh "$WORK/accel" apply
 check "with eBPF disabled the list is left exactly as it was" "7" "$(bypass_count)"
 
-# BBR is a runtime sysctl: without a /etc/sysctl.d drop-in it is gone at the next
-# boot while /etc/config still says 'bbr' — the page then reports a setting the
-# kernel does not have.  The profile is 'custom' here because the presets decide
-# bbr themselves ('performance' already means bbr=1, 'compat' means 0).
+# BBR is no longer this applier's business.
+#
+# kmod-tcp-bbr installs /etc/sysctl.d/12-tcp-bbr.conf (contents:
+# `net.ipv4.tcp_congestion_control=bbr`) plus /etc/modules.d/tcp-bbr, so BBR is
+# on by default and survives a reboot without any help from this package.  The
+# 90- drop-in this applier used to write is gone, because a page that "turned
+# BBR off" by deleting it just let upstream's 12- file take over again.
+#
+# What is worth asserting now is the retirement: a device upgraded from the
+# version that did write 90-h5000m-accel.conf still has that file on disk, and
+# while it exists it silently pins BBR ahead of upstream's policy.
 ACCEL_DROPIN="$WORK/sysctl.d/90-h5000m-accel.conf"
-printf "config settings 'settings'\n\toption profile 'custom'\n\toption flow_offload '1'\n\toption flow_offload_hw '0'\n\toption bbr '1'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
-run_script 'accel apply (bbr on)' sh "$WORK/accel" apply
-if [ -f "$ACCEL_DROPIN" ] && grep -qx 'net.ipv4.tcp_congestion_control=bbr' "$ACCEL_DROPIN"; then
-	ok 'bbr is written to a sysctl.d drop-in (it survives a reboot)'
+mkdir -p "${ACCEL_DROPIN%/*}" 2>/dev/null
+printf 'net.ipv4.tcp_congestion_control=cubic\n' >"$ACCEL_DROPIN"
+
+printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
+seed_ebpf 1
+run_script 'accel apply (legacy bbr drop-in present)' sh "$WORK/accel" apply
+if [ -e "$ACCEL_DROPIN" ]; then
+	bad 'a legacy 90-h5000m-accel.conf survived, so it still overrides BBR'
 else
-	bad 'bbr was not written to /etc/sysctl.d, so it dies with the reboot'
+	ok 'the legacy BBR drop-in is removed (BBR follows kmod-tcp-bbr again)'
 fi
 
-# 切回 compat 预设：它会自己把 bbr 定成 0，且不依赖上一段写下的 custom 配置 ——
-# `seed_ebpf` 只重写 nikki-rs，不会碰 h5000m_accel。
-printf "config settings 'settings'\n\toption profile 'compat'\n\toption flow_offload '1'\n\toption flow_offload_hw '0'\n\toption bbr '0'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
-seed_ebpf 1
-run_script 'accel apply (bbr off)' sh "$WORK/accel" apply
-if [ -e "$ACCEL_DROPIN" ]; then
-	bad 'the drop-in is still there after bbr was switched off'
+# And the applier must not write a replacement: BBR's owner is upstream now.
+if grep -rqs 'tcp_congestion_control' "$WORK/sysctl.d" 2>/dev/null; then
+	bad 'the applier wrote a congestion-control drop-in even though it no longer owns BBR'
 else
-	ok 'the drop-in is removed when bbr is switched off'
+	ok 'the applier writes no BBR drop-in of its own'
 fi
 
 printf '\n\033[1m== summary ==\033[0m\n  passed: %s\n  failed: %s\n' "$pass" "$fail"

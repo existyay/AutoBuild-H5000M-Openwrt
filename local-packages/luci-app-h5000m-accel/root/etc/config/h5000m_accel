@@ -1,22 +1,26 @@
-
 config accel 'settings'
-	# performance | compat | custom
+	# This page only owns what no upstream package provides on this device.
 	#
-	# performance turns on software offload, PPE hardware offload and BBR.
-	# compat leaves the hardware path off, which is the setting to fall back to
-	# if a specific application misbehaves with offloaded connections.
-	# custom uses the three switches below as written.
-	option profile 'performance'
-	option flow_offload '1'
-	option flow_offload_hw '1'
-	option bbr '1'
+	# Deliberately NOT here any more:
+	#   profile / flow_offload / flow_offload_hw — luci-app-firewall's Zones page
+	#     has a single "Flow offloading type" choice (None / Software / Hardware)
+	#     writing exactly these two UCI keys.  Two UIs with different semantics
+	#     (a tristate there, two booleans here) over one section was the
+	#     conflict this removes.  Both values are still *shown* on this page,
+	#     read from /etc/config/firewall, which is the authoritative source.
+	#   bbr — kmod-tcp-bbr ships /etc/sysctl.d/12-tcp-bbr.conf setting
+	#     net.ipv4.tcp_congestion_control=bbr, so BBR is on by default and
+	#     survives reboots.  A switch here could not turn it off (upstream's
+	#     drop-in sorts before ours and would take over again), so the switch is
+	#     gone rather than misleading.
 
 	# Full-cone NAT.  It takes four layers and this switch is only the last
 	# one: the kernel module registers the `fullcone` expression, libnftnl
 	# gives it a constant, nftables gives it a keyword, and firewall4 emits it
 	# in place of `masquerade` in srcnat plus the inbound restore rule in
-	# dstnat.  All four ship in this firmware; see docs/engineering.md for why
-	# "it compiles" is not the same as "it works".
+	# dstnat.  Upstream firewall4 has no fullcone option at all, so unlike the
+	# offload switches this one genuinely has no other owner.  See
+	# docs/engineering.md for why "it compiles" is not the same as "it works".
 	option fullcone '1'
 
 	# eBPF proxy fast path, owned by Nikki-RS.

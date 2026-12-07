@@ -119,8 +119,10 @@ return view.extend({
 						'保存并应用本页会自动补上';
 
 				var rows = [
-					[ '软件流量卸载', onoff(d.fw_flow_offloading) ],
-					[ '硬件流量卸载', onoff(d.fw_flow_offloading_hw) ],
+					[ '软件流量卸载', onoff(d.fw_flow_offloading) +
+						'（网络 → 防火墙 → 区域）' ],
+					[ '硬件流量卸载', onoff(d.fw_flow_offloading_hw) +
+						'（同上，Flow offloading type）' ],
 					[ 'PPE 卸载驱动', ppeText ],
 					[ '拥塞控制',
 						(d.tcp_congestion_control || '未知') +
@@ -144,6 +146,12 @@ return view.extend({
 
 				var notes = [
 					'以上是内核与防火墙的实际状态，不是配置里的期望值。',
+					'<strong>本页不再提供软件/硬件卸载开关</strong>：上游 luci-app-firewall 的「区域」页已经有单一的「Flow offloading type」' +
+					'（None / Software / Hardware）在写同一对 UCI 键。两个界面用不同语义（那边三选一、这里两个布尔）写同一节，' +
+					'是之前两者会互相覆盖的原因；现在只留上游那一个入口。',
+					'<strong>BBR 也不再是本页的开关</strong>：kmod-tcp-bbr 自带 /etc/sysctl.d/12-tcp-bbr.conf，' +
+					'不装任何额外东西就是开启状态，重启也不会丢。本页之前提供的「关闭」实际关不掉 —— 我们的 drop-in 一旦被删除，' +
+					'上游那份（12- 排在人 90- 之前）就接管了，于是 BBR 静默回来。',
 					'硬件卸载依赖 PPE，并且必须与软件卸载同时开启；两者缺一，硬件卸载不会生效。',
 					'eBPF 代理是 Nikki-RS（clash-rs）的透明代理快路径：TC 程序把转发决策放进内核。' +
 					'开启它之后，Nikki-RS 原来的 TProxy / Redirect 分流配置不再生效，这是上游的设计，' +
@@ -179,33 +187,12 @@ return view.extend({
 		};
 
 		m = new form.Map('h5000m_accel', '网络加速',
-			'本页控制主线 OpenWrt 在这台设备上真正可用的加速手段。' +
-			'主线没有 MTK HNAT，也没有 TurboACC —— 硬件加速走的是 PPE 经 netfilter 流表卸载。');
+			'本页只控制上游没有提供、必须由本固件自己承担的两项。' +
+			'软件/硬件流量卸载与 BBR 已经由上游自己拥有，本页只把它们显示出来，' +
+			'不再重复提供开关 —— 同一份 UCI 被两个界面用不同语义写是冲突的根源。');
 
-		s = m.section(form.NamedSection, 'settings', 'accel', '加速模式');
+		s = m.section(form.NamedSection, 'settings', 'accel', '本固件特有的开关');
 		s.anonymous = true;
-
-		o = s.option(form.ListValue, 'profile', '模式',
-			'高性能：软件卸载 + 硬件卸载 + BBR，转发吞吐最好。<br />' +
-			'兼容：只开软件卸载，硬件路径关闭 —— 个别应用在连接被卸载后行为异常时退回这里。<br />' +
-			'自定义：以下三个开关按所写的值生效。');
-		o.value('performance', '高性能');
-		o.value('compat', '兼容');
-		o.value('custom', '自定义');
-		o.default = 'performance';
-		o.rmempty = false;
-
-		o = s.option(form.Flag, 'flow_offload', '软件流量卸载',
-			'用 netfilter 流表绕过部分协议栈。硬件卸载的前提，也是唯一在所有场景下都安全的一项。');
-		o.rmempty = false;
-		o.default = '1';
-		o.depends('profile', 'custom');
-
-		o = s.option(form.Flag, 'flow_offload_hw', '硬件流量卸载',
-			'把已建立的连接交给 PPE 处理。需要软件卸载同时开启，并且 PPE 驱动已就绪。');
-		o.rmempty = false;
-		o.default = '1';
-		o.depends('profile', 'custom');
 
 		o = s.option(form.Flag, 'fullcone', 'Full-cone NAT',
 			'用 fullcone 取代 masquerade，并在 dstnat 链加入站恢复规则。' +
@@ -213,6 +200,8 @@ return view.extend({
 			'<br /><strong>这需要三样东西同时存在</strong>：内核模块 nft_fullcone、' +
 			'打过 fullcone 补丁的 nftables 与 libnftnl、以及打过补丁的 firewall4。' +
 			'本固件三者都已包含；若状态栏显示模块未加载，则开关不会产生任何效果。' +
+			'<br />上游 firewall4 没有 fullcone 这个选项（在 3722ead 上搜不到），' +
+			'所以这一项没有别的归属，只能在这里。' +
 			'<br />其它协议不受影响，行为与 masquerade 相同。');
 		o.rmempty = false;
 		o.default = '1';
@@ -234,12 +223,6 @@ return view.extend({
 		o.value('off', '禁用');
 		o.default = 'keep';
 		o.rmempty = false;
-
-		o = s.option(form.Flag, 'bbr', 'BBR 拥塞控制',
-			'改善高丢包、长肥管道下的 TCP 吞吐。内核未提供 BBR 时会自动跳过并记录日志。');
-		o.rmempty = false;
-		o.default = '1';
-		o.depends('profile', 'custom');
 
 		return m.render().then(function(node) {
 			var wrapper = E('div', {}, [ statusBox, node ]);
