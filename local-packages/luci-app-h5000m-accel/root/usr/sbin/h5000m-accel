@@ -1,13 +1,43 @@
 #!/bin/sh
 # Apply the H5000M acceleration settings.
 #
-# On mainline this device has no HNAT and no TurboACC: hardware acceleration is
-# the PPE driven through netfilter's flowtable, which fw4 exposes as
-# flow_offloading_hw.  This writes those two switches, optionally turns on BBR,
-# carries the fullcone switch through to firewall4 (which is where a full-cone
-# rule is actually emitted — the acceleration page only records the intent),
-# and loads the eBPF proxy's TC modules so Nikki-RS's fast path can attach.  It
-# deliberately does not pretend to offer anything else.
+# This applier deliberately owns only the two things that no upstream package
+# provides on this device:
+#
+#   * the fullcone switch in /etc/config/firewall — firewall4 upstream has no
+#     `fullcone` option at all (grep for it at 3722ead has no hits), so the
+#     switch exists only because this project patches firewall4, nftables and
+#     libnftnl and ships the nft_fullcone module;
+#   * the eBPF proxy's readiness on the Nikki-RS side (module preload, the
+#     bypass list's IPv6 gap).
+#
+# It deliberately does NOT write flow_offloading / flow_offloading_hw or the
+# BBR sysctl any more.  All three already have an upstream owner on this
+# firmware:
+#
+#   flow offloading   luci-app-firewall's Zones page has a single
+#                     "Flow offloading type" choice (None / Software /
+#                     Hardware) that reads and writes exactly these two keys.
+#                     A second writer that also edited them meant two UIs with
+#                     different semantics (two booleans here, one tristate
+#                     there) fighting over one UCI section.
+#
+#                     The one-time default on a fresh flash is still seeded by
+#                     h5000m-firstboot (guarded by /etc/h5000m-offload-applied,
+#                     so exactly once).  That single seed is deliberate: fw4
+#                     defaults both keys to "0" and the stock config sets
+#                     neither, so without it a freshly flashed device would
+#                     route with offload off until someone visited the Zones
+#                     page.  This applier must not add a second seed.
+#   BBR               kmod-tcp-bbr installs /etc/sysctl.d/12-tcp-bbr.conf, which
+#                     sets net.ipv4.tcp_congestion_control=bbr, plus
+#                     /etc/modules.d/tcp-bbr to load the module.  BBR is
+#                     therefore ON by default and a page that offered to turn it
+#                     "off" could not: deleting our own drop-in would not remove
+#                     upstream's, and the two were applied in glob order.
+#
+# The two offload keys and the BBR sysctl are still *reported* (see
+# h5000m-accel-status) so the page can show what is actually in force.
 
 CONF=h5000m_accel
 
@@ -240,126 +270,81 @@ apply_ebpf_bypass_ips() {
 	return 0
 }
 
-# BBR is a runtime sysctl: `sysctl -w` alone is gone at the next boot, while the
-# page reads the switch back out of /etc/config — so a device that had BBR on
-# kept reporting it as in force while the kernel was back on cubic.  A drop-in
-# under /etc/sysctl.d is what survives: base-files' /etc/init.d/sysctl (START=11)
-# runs `sysctl -e -p /etc/sysctl.d/*.conf` on every boot, and /etc/uci-defaults
-# (which calls this applier) runs from /etc/init.d/boot, i.e. before it, so the
-# first boot after flashing picks the file up as well.
+# --- BBR ---------------------------------------------------------------------
 #
-# tcp_bbr is loaded from /etc/modules.d/tcp_bbr, shipped by this package: the
-# module has to be available before START=11 applies the sysctl, and the boot
-# stage that reads /etc/modules.d runs earlier than any S* script.
-BBR_DROPIN=/etc/sysctl.d/90-h5000m-accel.conf
+# There is no BBR writer here on purpose.  kmod-tcp-bbr ships
+# /etc/sysctl.d/12-tcp-bbr.conf (contents: `net.ipv4.tcp_congestion_control=bbr`)
+# and /etc/modules.d/tcp-bbr, so BBR is enabled by default on this firmware and
+# survives a reboot without any help from this package.
+#
+# The 90- drop-in that used to live here is deliberately gone, and so is its
+# removal path.  Keeping a switch that writes `=cubic` would have produced a
+# setting that could not be honoured: base-files' /etc/init.d/sysctl globs
+# /etc/sysctl.d/*.conf in lexicographic order, so our 90- file would win while
+# it existed — and the moment the page "turned BBR off" by deleting it,
+# upstream's 12-tcp-bbr.conf would take over again and BBR would silently come
+# back.  A switch that cannot be honoured is worse than no switch.
+#
+# A stale 90-h5000m-accel.conf left behind by an earlier version is repaired by
+# removing it in main() (see retire_legacy_bbr_dropin), because that file would
+# otherwise keep overriding upstream's setting for ever.
+RETIRED_BBR_DROPIN=/etc/sysctl.d/90-h5000m-accel.conf
 
-bbr_dropin_write() {
-	mkdir -p "${BBR_DROPIN%/*}" 2>/dev/null
-	if printf '%s\n' 'net.ipv4.tcp_congestion_control=bbr' >"$BBR_DROPIN" 2>/dev/null; then
-		return 0
+# An earlier version of this applier wrote RETIRED_BBR_DROPIN to switch BBR on
+# and deleted it to switch BBR off.  Now that BBR is upstream's business, a
+# leftover copy is an override nobody can see on any page: it pins whatever
+# value it last held, ahead of upstream's 12-tcp-bbr.conf.  Remove it so the
+# device ends up with the single upstream policy.
+retire_legacy_bbr_dropin() {
+	[ -e "$RETIRED_BBR_DROPIN" ] || return 0
+
+	rm -f "$RETIRED_BBR_DROPIN" 2>/dev/null || {
+		log "could not remove ${RETIRED_BBR_DROPIN}; it keeps overriding BBR after every reboot"
+		return 1
+	}
+	# The file is gone but the sysctl it applied is in force until the next boot,
+	# so re-apply what upstream actually asks for (bbr, best effort).
+	modprobe tcp_bbr 2>/dev/null
+	if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+		sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null
 	fi
-	log "could not write ${BBR_DROPIN}; bbr is back on cubic after a reboot"
-	return 1
-}
-
-bbr_dropin_remove() {
-	rm -f "$BBR_DROPIN" 2>/dev/null || true
+	log "removed ${RETIRED_BBR_DROPIN}; BBR now follows kmod-tcp-bbr's own drop-in"
 	return 0
 }
 
 apply_settings() {
-	local offload hw bbr
-	# The profile decides the three switches unless it is 'custom'.  A preset is
-	# what makes this page usable — getting offload right means knowing that
-	# hardware offload without software offload does nothing, and that BBR needs
-	# its module — without hiding the individual switches for anyone who wants
-	# them.
-	profile="$(uci -q get ${CONF}.settings.profile || echo performance)"
-	fullcone="$(uci -q get ${CONF}.settings.fullcone || echo 0)"
-	case "$profile" in
-		performance)
-			offload=1
-			hw=1
-			bbr=1
-			;;
-		compat)
-			offload=1
-			hw=0
-			bbr=0
-			;;
-		*) # custom: read the switches, defaulting to the safe value
-			offload="$(uci -q get ${CONF}.settings.flow_offload || echo 1)"
-			hw="$(uci -q get ${CONF}.settings.flow_offload_hw || echo 0)"
-			bbr="$(uci -q get ${CONF}.settings.bbr || echo 0)"
-			;;
-	esac
+	local fullcone ebpf_proxy
 
-	# Keep the stored switches in step with the preset, so the page shows what is
-	# actually in force instead of a stale custom value.
-	if [ "$profile" != 'custom' ]; then
-		uci -q batch <<-EOT
-			set ${CONF}.settings.flow_offload='${offload}'
-			set ${CONF}.settings.flow_offload_hw='${hw}'
-			set ${CONF}.settings.bbr='${bbr}'
-			commit ${CONF}
-		EOT
-		# The page renders these four rows from the store, so a write that did
-		# not land is only visible as a preset that reverts on the next load.
-		# Say so instead of reporting the preset as applied.
-		if ! uci_value "$CONF" settings.flow_offload "$offload" ||
-			! uci_value "$CONF" settings.flow_offload_hw "$hw" ||
-			! uci_value "$CONF" settings.bbr "$bbr"; then
-			log "could not store the ${profile} preset; the switches below are stale"
-			return 1
-		fi
-	fi
+	fullcone="$(uci -q get ${CONF}.settings.fullcone || echo 0)"
 
 	# `uci batch` strips the quoting correctly; `uci set "x='1'"` would store the
 	# literal '1' and config_get_bool would not recognise it.
+	#
+	# Only the fullcone key is written.  flow_offloading and flow_offloading_hw
+	# now belong to luci-app-firewall's Zones page ("Flow offloading type");
+	# writing them here is what made two UIs with different semantics fight over
+	# one UCI section.
 	uci -q get firewall.@defaults[0] >/dev/null 2>&1 || return 1
 
 	uci -q batch <<-EOT
-		set firewall.@defaults[0].flow_offloading='${offload}'
-		set firewall.@defaults[0].flow_offloading_hw='${hw}'
 		set firewall.@defaults[0].fullcone='${fullcone}'
 		commit firewall
 	EOT
 
-	# The status panel reads these three back out of firewall's config, and the
-	# `applied:` line below would claim success either way.  Re-read them so a
+	# The status panel reads this back out of firewall's config, and the
+	# `applied:` line below would claim success either way.  Re-read it so a
 	# rejected write is reported here rather than discovered on the next boot.
-	if ! uci_value firewall @defaults[0] flow_offloading "$offload" ||
-		! uci_value firewall @defaults[0] flow_offloading_hw "$hw" ||
-		! uci_value firewall @defaults[0] fullcone "$fullcone"; then
-		log "could not store the offload switches in /etc/config/firewall"
+	if ! uci_value firewall @defaults[0] fullcone "$fullcone"; then
+		log "could not store the fullcone switch in /etc/config/firewall"
 		return 1
 	fi
 
-	if [ "${bbr}" = '1' ]; then
-		# The module has to be loaded before bbr appears in the available list;
-		# without kmod-tcp-bbr installed there is nothing to load and the
-		# sysctl below silently does nothing, which is how the page ended up
-		# reporting "cubic" on a device where BBR had been switched on.
-		modprobe tcp_bbr 2>/dev/null
-		if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
-			sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null ||
-				log "could not switch to bbr"
-			bbr_dropin_write
-		else
-			log "bbr is not available (kmod-tcp-bbr missing?); staying on $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)"
-		fi
-	else
-		sysctl -qw net.ipv4.tcp_congestion_control=cubic 2>/dev/null
-		bbr_dropin_remove
-	fi
-
-	# The eBPF proxy's kernel side.  Independent of the profile: it is a
-	# different datapath, owned by Nikki-RS, and 'keep' (the default) leaves it
-	# exactly as Nikki-RS left it.
+	# The eBPF proxy's kernel side.  A different datapath, owned by Nikki-RS;
+	# 'keep' (the default) leaves it exactly as Nikki-RS left it.
 	ebpf_proxy="$(uci -q get ${CONF}.settings.ebpf_proxy || echo keep)"
 	apply_ebpf_proxy "$ebpf_proxy"
 
-	log "applied: profile=${profile} flow_offloading=${offload} flow_offloading_hw=${hw} bbr=${bbr} fullcone=${fullcone} ebpf_proxy=${ebpf_proxy}"
+	log "applied: fullcone=${fullcone} ebpf_proxy=${ebpf_proxy}"
 	return 0
 }
 
@@ -383,6 +368,8 @@ case "${1:-apply}" in
 		# own line — checks.yml matches that shape — and the status is taken from
 		# `$?` on the next line rather than with `|| rc=1`.
 		rc=0
+		retire_legacy_bbr_dropin
+		[ $? -eq 0 ] || rc=1
 		apply_ebpf_bypass_ips
 		[ $? -eq 0 ] || rc=1
 		apply_settings
