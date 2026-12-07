@@ -354,15 +354,16 @@ config ebpf 'ebpf'
 	list bypass_dst_ips 'fe80::/10'
 	list bypass_dst_ips 'ff00::/8'
 EOF
-	# The applier refuses to touch the firewall before this section exists, and
-	# the eBPF path is left to Nikki-RS by the 'keep' default.
+	# The applier refuses to touch the firewall before this section exists.
 	#
-	# No profile / flow_offload / bbr keys: the applier does not read or write
-	# them any more (offload belongs to luci-app-firewall's Zones page, BBR to
-	# kmod-tcp-bbr's own /etc/sysctl.d/12-tcp-bbr.conf).  Seeding them would test
-	# a contract that no longer exists.
+	# No profile / flow_offload / bbr / ebpf_proxy keys: the applier does not read
+	# or write any of them any more (offload belongs to luci-app-firewall's Zones
+	# page, BBR to kmod-tcp-bbr's own 12-tcp-bbr.conf, and the eBPF switch to
+	# Nikki-RS's own eBPF page).  Seeding them would test a contract that no
+	# longer exists — and seeding ebpf_proxy would hide the regression where the
+	# applier starts honouring it again.
 	printf "config defaults\n\toption input 'REJECT'\n" >"$WORK/config/firewall"
-	printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
+	printf "config settings 'settings'\n\toption fullcone '0'\n" >"$WORK/config/h5000m_accel"
 }
 
 # Count tokens, not lines: counting lines would itself encode the bug this test
@@ -421,6 +422,23 @@ seed_ebpf 0
 run_script 'accel apply (eBPF disabled)' sh "$WORK/accel" apply
 check "with eBPF disabled the list is left exactly as it was" "7" "$(bypass_count)"
 
+# The eBPF switch belongs to Nikki-RS's own page.  This applier used to expose a
+# tristate that wrote nikki-rs.ebpf.enabled, so saving an unrelated page could
+# rewrite another package's config.  Assert the switch is never touched, in both
+# directions, and with the config key present as a stale leftover from an
+# upgraded device.  This is the regression guard: re-adding the tristate would
+# flip this to FAIL.
+printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'on'\n" >"$WORK/config/h5000m_accel"
+seed_ebpf 0
+run_script 'accel apply (stale ebpf_proxy=on must be ignored)' sh "$WORK/accel" apply
+check "a stale ebpf_proxy=on does not switch Nikki-RS's eBPF on" \
+	"0" "$(uci -q get nikki-rs.ebpf.enabled)"
+printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'off'\n" >"$WORK/config/h5000m_accel"
+seed_ebpf 1
+run_script 'accel apply (stale ebpf_proxy=off must be ignored)' sh "$WORK/accel" apply
+check "a stale ebpf_proxy=off does not switch Nikki-RS's eBPF off" \
+	"1" "$(uci -q get nikki-rs.ebpf.enabled)"
+
 # BBR is no longer this applier's business.
 #
 # kmod-tcp-bbr installs /etc/sysctl.d/12-tcp-bbr.conf (contents:
@@ -436,7 +454,7 @@ ACCEL_DROPIN="$WORK/sysctl.d/90-h5000m-accel.conf"
 mkdir -p "${ACCEL_DROPIN%/*}" 2>/dev/null
 printf 'net.ipv4.tcp_congestion_control=cubic\n' >"$ACCEL_DROPIN"
 
-printf "config settings 'settings'\n\toption fullcone '0'\n\toption ebpf_proxy 'keep'\n" >"$WORK/config/h5000m_accel"
+printf "config settings 'settings'\n\toption fullcone '0'\n" >"$WORK/config/h5000m_accel"
 seed_ebpf 1
 run_script 'accel apply (legacy bbr drop-in present)' sh "$WORK/accel" apply
 if [ -e "$ACCEL_DROPIN" ]; then

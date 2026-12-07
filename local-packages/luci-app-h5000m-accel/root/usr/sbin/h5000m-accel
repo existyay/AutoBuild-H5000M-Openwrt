@@ -1,15 +1,15 @@
 #!/bin/sh
 # Apply the H5000M acceleration settings.
 #
-# This applier deliberately owns only the two things that no upstream package
-# provides on this device:
+# This applier deliberately owns only what no upstream package provides on this
+# device:
 #
 #   * the fullcone switch in /etc/config/firewall — firewall4 upstream has no
 #     `fullcone` option at all (grep for it at 3722ead has no hits), so the
 #     switch exists only because this project patches firewall4, nftables and
 #     libnftnl and ships the nft_fullcone module;
-#   * the eBPF proxy's readiness on the Nikki-RS side (module preload, the
-#     bypass list's IPv6 gap).
+#   * the two things Nikki-RS cannot do for itself: preloading the TC modules its
+#     eBPF half needs, and repairing the IPv6 gap in its bypass list.
 #
 # It deliberately does NOT write flow_offloading / flow_offloading_hw or the
 # BBR sysctl any more.  All three already have an upstream owner on this
@@ -38,6 +38,9 @@
 #
 # The two offload keys and the BBR sysctl are still *reported* (see
 # h5000m-accel-status) so the page can show what is actually in force.
+#
+# The eBPF proxy's switch is reported too, but never written: nikki-rs.ebpf.enabled
+# belongs to Nikki-RS's own eBPF page.
 
 CONF=h5000m_accel
 
@@ -73,17 +76,22 @@ uci_value() {
 
 # eBPF proxy fast path (Nikki-RS / clash-rs).
 #
-# The kernel half of the datapath is TC eBPF: a clsact qdisc carrying cls_bpf /
-# act_bpf programs.  Those modules are demand-loaded when the core attaches, but
-# loading them here means the status page can say "ready" immediately and the
-# first attach does not have to race module loading.
+# This script does NOT own the eBPF switch.  Nikki-RS ships its own eBPF page
+# that writes nikki-rs.ebpf.enabled; a second control here could only ever
+# disagree with it, which is the same defect the offload and BBR switches were
+# removed for.  What is left here is the part Nikki-RS cannot do for itself:
+# making sure the kernel modules its TC half needs are present, and repairing
+# the bypass list (see apply_ebpf_bypass_ips).
 #
-# The switch is a tristate and defaults to "keep": Nikki-RS has its own eBPF
-# page, and a page that always wrote nikki-rs.ebpf.enabled would silently
-# override it on every save.  Only an explicit on/off touches the other package.
-apply_ebpf_proxy() {
-	local want="$1" cur
-
+# The preload below is not belt-and-braces.  kmod-sched-core ships
+# /etc/modules.d/70-sched-core, kmod-sched-bpf ships 72-sched-bpf and kmod-veth
+# ships 30-veth, and /etc/init.d/boot runs kmodloader over them -- so they are
+# usually resident before we get here.  But those files are only read by
+# kmodloader, and this applier can also run on a system where the module was
+# installed (or upgraded) by apk without the running kernel having gone through
+# /etc/init.d/boot again.  modprobe is a no-op for a resident module, so paying
+# one syscall beats a first attach failing with EOPNOTSUPP.
+preload_ebpf_modules() {
 	modprobe sch_ingress 2>/dev/null
 	modprobe cls_bpf 2>/dev/null
 	modprobe act_bpf 2>/dev/null
@@ -91,40 +99,9 @@ apply_ebpf_proxy() {
 	# it loads any program; preloading veth removes the EOPNOTSUPP first-run
 	# failure when the module is present but not yet loaded.
 	modprobe veth 2>/dev/null
-
-	case "$want" in
-		on | 1) want=1 ;;
-		off | 0) want=0 ;;
-		*) return 0 ;; # keep / empty / unknown: this page does not manage it
-	esac
-
-	# Nothing to drive unless Nikki-RS is installed.  Touching its UCI anyway
-	# would leave a half-created /etc/config/nikki-rs behind for a service that
-	# is not there.
-	if [ ! -f /etc/config/nikki-rs ]; then
-		log "ebpf_proxy=${want} but Nikki-RS is not installed; skipping"
-		return 0
-	fi
-
-	# The named section is created by Nikki-RS's own migrate.sh.  A hand-edited
-	# config may lack it, and `uci set nikki-rs.ebpf.enabled` on a missing
-	# section is an error rather than a create.
-	if ! uci -q get nikki-rs.ebpf >/dev/null 2>&1; then
-		uci -q set nikki-rs.ebpf=ebpf
-		uci -q set nikki-rs.ebpf.enabled='0'
-	fi
-
-	cur="$(uci -q get nikki-rs.ebpf.enabled || echo 0)"
-	[ "$cur" = "$want" ] && return 0
-
-	uci -q set "nikki-rs.ebpf.enabled=${want}"
-	uci -q commit nikki-rs
-	if [ -x /etc/init.d/nikki-rs ]; then
-		/etc/init.d/nikki-rs restart >/dev/null 2>&1
-	fi
-	log "nikki-rs eBPF enabled=${want}"
 	return 0
 }
+
 
 # --- the router's own IPv6 addresses and the eBPF bypass list ----------------
 #
@@ -313,7 +290,7 @@ retire_legacy_bbr_dropin() {
 }
 
 apply_settings() {
-	local fullcone ebpf_proxy
+	local fullcone
 
 	fullcone="$(uci -q get ${CONF}.settings.fullcone || echo 0)"
 
@@ -339,12 +316,12 @@ apply_settings() {
 		return 1
 	fi
 
-	# The eBPF proxy's kernel side.  A different datapath, owned by Nikki-RS;
-	# 'keep' (the default) leaves it exactly as Nikki-RS left it.
-	ebpf_proxy="$(uci -q get ${CONF}.settings.ebpf_proxy || echo keep)"
-	apply_ebpf_proxy "$ebpf_proxy"
+	# The eBPF proxy's kernel side.  The *switch* is Nikki-RS's own
+	# (nikki-rs.ebpf.enabled, set on its eBPF page); only the module preload and
+	# the bypass-list repair below remain this package's job.
+	preload_ebpf_modules
 
-	log "applied: fullcone=${fullcone} ebpf_proxy=${ebpf_proxy}"
+	log "applied: fullcone=${fullcone}"
 	return 0
 }
 
