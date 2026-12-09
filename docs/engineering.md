@@ -492,8 +492,19 @@ message on WiFi driver"。
 
 本工程已把修复作为**默认补丁**内置：`patches/0002-h5000m-mt76-txwi-fix.patch`，
 它落到 `package/kernel/mt76/patches/100-mt7996-always-fill-txwi.patch`
-（OpenWrt 的 `PATCH_DIR` 机制，`include/quilt.mk:37`），内容是把这两处判断改为
-无条件填充 TXWI / 施加 TXD。
+（OpenWrt 的 `PATCH_DIR` 机制，`include/quilt.mk:37`）。
+
+补丁的手法在 2026-12-09 改过一次，原因值得记：**它只插入一行 `host_txd = true;`**
+（在 `pid = mt76_tx_status_skb_add()` 之后、第一个 `if (host_txd)` 之前），
+而不是像 2026-10-30 那版去删掉 `host_txd` 的计算、把两处调用改成无条件。
+
+两者语义等价 —— `host_txd` 同时门控 `mt7996_mac_write_txwi()` 与
+`MT_CT_INFO_APPLY_TXD`，强制为真即两处都无条件执行。区别在于**补丁的寿命**：
+被删的那几行（声明、`host_txd = …`、带 `fixed_link` 参数的调用）全在上游
+正在持续重写的 `mt7996_tx_prepare_skb()` 里，2026-10-30 到 2026-12-09 之间
+它们就又变了一次；而插入点所在的那 6 行在所有已发布的 mt76 里一字不差。
+于是同一个补丁对 `0936617`（pin 构建用）与 `e64dbfa6`（当时的上游 main）
+两个版本都 `git apply --check` 通过 —— 这正是治“每次 mt76 一动就要重做补丁”的药。
 
 三点已验证：
 
@@ -2693,6 +2704,18 @@ done
 必须同时重建 `patches/0002`，并验证内嵌副本与独立文件逐字相同（把 0002 里 `@@` 之后
 的行各去掉一个前导 `+`，再与独立文件比较）。
 
+**一条从两次重做里学到的规则：hunk 越小，活越久。** 2026-10-30 那次是按“意图”
+重写代码 —— 删掉 `host_txd` 的计算、把两处调用改成无条件。结果是语义正确但
+寿命只有 40 天：2026-12-09 上游又给同一个函数加了 `fixed_link` 参数和 VLAN/SDO
+分支，两个 hunk 再次失配。第二次改成**只插一行** `host_txd = true;`，把补丁的
+接触面压到那 6 行在所有 mt76 里都未变过的上下文上，于是同一份补丁同时对 pin
+与 main 适用。
+
+判断标准不是“哪种写法更贴近上游的意图”，而是**哪种写法的上下文最不可能变**。
+上游愿不愿意接受上游化是另一件事（[#1043] 至今 open）；在它 open 期间，这个补丁
+会被重做很多次，所以它的首要指标是“下一次 mt76 一动仍然能打上”，而不是最小 diff。
+
+
 **还顺手补掉了门禁自己的一个假绿**：这次重做暴露出 —— 门禁原来只把本仓库的补丁打到
 **纯净**源码上验，而 openwrt 是把 `package/<pkg>/patches/` 那个目录**整批**按文件名
 打上去的。2026-10-29 上游第一次往 `package/kernel/mt76/patches/` 放东西
@@ -2768,6 +2791,7 @@ MLO 系列）是**跟着 main 自动到来**的，本工程不需要"合并"动�
 | `mediatek: filogic: add dtsi for shared thermal trip levels & cooling maps` | 只新增 `target/linux/mediatek/dts/thermal-trips-cooling-maps.dtsi`，不动 `mt7987.dtsi` | **无冲突**，但 `patches/0001` 的四个 `/delete-node/` 目标必须仍在 `mt7987.dtsi` 里 —— 这一点由 §3 的脚本代查 |
 | `netifd: parse_bool() accepts JSON booleans and numbers` | 与 [七.5](#5-烧录重启后无线默认关闭--已修复) 那个"写进去是 `'0'` 而不是 `0`"的真实 bug 同源 | **有利**：上游放宽了写法。本工程的修复仍然必要（它修的是**写入端**），但这类配置以后更不容易踩 |
 | `mt76` 更新到 `0936617dc`（2026-10-29，本轮为 `467ae2e3`） | `mt76-patches/100-mt7996-always-fill-txwi.patch` 与 `patches/0002` 的落点 | **2026-10-30 已重做**：上游把判断重写成 `host_txd` 变量，两个 hunk 全部失配；确认上游**没有**采纳 [#1043] 的修复，故按意图重做并对齐新代码。详见 §5.b |
+| `mt76` 更新到 `e64dbfa6`（2026-12-08，`mt76: update to Git pending`） | 同上；这次上游还把 `package/kernel/mt76/patches/` 整个删了（两个自有补丁合进了 Git 树） | **2026-12-09 已重做，并改变手法**：上游给 `mt7996_tx_prepare_skb()` 加了 `fixed_link` 参数与 VLAN/SDO 分支，上一版的两个 hunk 再次全失配（`Hunk #1 FAILED at 1057`、`Hunk #2 FAILED at 1142`）。这次不再重写调用，只插一行 `host_txd = true;`，使补丁同时适用于 pin 与 main —— 详见 §5.b 与七.2。**注意：CI 的上游门禁测的是 main 实时 head，所以这条一旦失效会让每个 PR 变红** |
 | `firewall4` 更新到 `e6f600c45`（2026-10-29，新增 NPT 与全局 dstnat redirect） | `firewall4-patches/100-fullcone-support.patch` 的 `ruleset.uc` hunk | **2026-10-30 已重做**：hunk 上下文被新增的 redirect 遍历打断；我们插入的 `fullcone` 规则位于 zone 循环之前，与 `zone.dflags.npt` 无关，语义不变 |
 | `CHKayanami/clash-rs` 已发到 `v0.20.24-alpha`（10-28） | `pin_clash_rs()` 钉的是 `0.20.23_alpha` | **刻意不动**：v0.20.24 的改动集中在 TUN / Android / macOS / shadowsocks，与这块板子的 eBPF + 透明代理 + DNS2 路径无关；而我们现在钉的 v0.20.23 正是带 `fix(ebpf): preserve full-cone UDP return routing by client endpoint` 的那版 |
 | `CHKayanami/clash-rs` 已发到 `v0.20.23-alpha` | `pin_clash_rs()` 原钉 `0.20.10_alpha` | **2026-10-24 已升到 `0.20.23-alpha`**：字段面两版一致、eBPF feature 仍在，理由见上面 6.b |

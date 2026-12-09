@@ -10,55 +10,51 @@ line rate, and toggling flow offload (none/software/hardware) makes no
 difference.  The board is named in the upstream issue thread and the
 reporter confirmed this change fixes it.
 
-Fill the TXWI and set MT_CT_INFO_APPLY_TXD unconditionally instead of
-only for non-802.3 frames and frames carrying a status pid, so the
-firmware always gets a descriptor it can process.
+`host_txd` gates both mt7996_mac_write_txwi() and MT_CT_INFO_APPLY_TXD,
+so forcing it true makes the firmware always receive a descriptor it can
+parse.
+
+Why this is a one-line insertion instead of the obvious rewrite
+-----------------------------------------------------------------------
+The obvious patch deletes the `host_txd` computation and makes both call
+sites unconditional.  That was tried, and it works only until upstream
+touches mt7996_tx_prepare_skb() — the declaration, the computation and the
+mt7996_mac_write_txwi() call all sit in that function, and it is being
+actively rewritten: it grew a `fixed_link` argument and a VLAN/SDO branch
+between 0936617 and e64dbfa6 alone.  Each such rewrite leaves the context
+hunks unmatched, so the build fails on an mt76 bump and the patch has to be
+rewritten again — which is exactly what happened on 2026-10-30 and again on
+2026-12-09.
+
+Setting the flag right before its first use keeps the hunk on lines that
+have stayed byte-identical across every mt76 revision so far:
+
+	pid = mt76_tx_status_skb_add(mdev, wcid, tx_info->skb);
+	memset(txwi_ptr, 0, MT_TXD_SIZE);
+	/* Transmit non qos data ... */
+	host_txd |= pid >= MT_PACKET_ID_FIRST;
+	if (host_txd)
+
+It is also semantically identical to the rewrite: both `if (host_txd)`
+guards become true, so the TXWI is filled and APPLY_TXD is set for every
+frame, including 802.3.  Measured applicable to mt76 0936617 (the pinned
+tree) and to e64dbfa6 (upstream main at 2026-12-09).
 
 Link: https://github.com/openwrt/mt76/issues/1043
 Link: https://github.com/openwrt/mt76/issues/1043#issuecomment-4861848897
 ---
 diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 8388014..0696873 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1057,7 +1057,6 @@
- 	bool is_8023 = info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP;
- 	__le32 *ptr = (__le32 *)txwi_ptr;
- 	u8 *txwi = (u8 *)txwi_ptr;
--	bool host_txd;
- 	u8 link_id;
+@@ -1149,6 +1149,11 @@ int mt7996_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
  
- 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
-@@ -1142,18 +1141,11 @@
- 
- 	wcid = mt7996_get_tx_wcid(wcid);
- 
--	/* mt76_tx_status_skb_add() clears info->control.flags */
--	host_txd = !is_8023 ||
--		   (info->control.flags & (IEEE80211_TX_CTRL_STREAM_CLASSIFIED |
--					   IEEE80211_TX_CTRL_EXPLICIT_UP));
--
  	pid = mt76_tx_status_skb_add(mdev, wcid, tx_info->skb);
  	memset(txwi_ptr, 0, MT_TXD_SIZE);
--	/* Transmit non qos data by 802.11 header and need to fill txd by host*/
--	host_txd |= pid >= MT_PACKET_ID_FIRST;
--	if (host_txd)
--		mt7996_mac_write_txwi(dev, txwi_ptr, tx_info->skb, wcid, key,
--				      pid, qid, 0, link_id);
-+	/* Always fill txwi for firmware to avoid incorrect header processing */
-+	mt7996_mac_write_txwi(dev, txwi_ptr, tx_info->skb, wcid, key,
-+			      pid, qid, 0, link_id);
- 
- 	/* MT7996 and MT7992 require driver to provide the MAC TXP for AddBA
- 	 * req
-@@ -1203,8 +1195,8 @@
- 
- 		txp->fw.flags = cpu_to_le16(MT_CT_INFO_FROM_HOST);
- 
--		if (host_txd)
--			txp->fw.flags |= cpu_to_le16(MT_CT_INFO_APPLY_TXD);
-+		/* Always apply TXD to ensure correct firmware processing */
-+		txp->fw.flags |= cpu_to_le16(MT_CT_INFO_APPLY_TXD);
- 
- 		if (!key)
- 			txp->fw.flags |= cpu_to_le16(MT_CT_INFO_NONE_CIPHER_FRAME);
++	/* H5000M: always fill the TXWI and set APPLY_TXD.  Both `if (host_txd)`
++	 * guards below depend on this, and an 802.3 frame from a NATing AP
++	 * leaves host_txd false -> blank TXWI -> the firmware mis-parses it.
++	 */
++	host_txd = true;
+ 	/* Transmit non qos data by 802.11 header and need to fill txd by host*/
+ 	host_txd |= pid >= MT_PACKET_ID_FIRST;
+ 	if (host_txd)

@@ -27,3 +27,21 @@ rules:
   # github-hosted, and the self-hosted path is opt-in per dispatch.
   self-hosted-runner:
     ignore: []
+
+  # Cache poisoning: two conditions have to hold together — a cache an
+  # untrusted trigger can write, AND a later privileged run that consumes it to
+  # produce a release artefact.  checks.yml has neither: it runs no
+  # actions/cache step, its only setup-node has no `cache:` input (so no
+  # node_modules cache is created at all), and it uploads no artefact — the one
+  # thing it publishes is SARIF to code scanning.  zizmor's finding there is on
+  # the generic "scheduled + setup-node" shape and is self-labelled
+  # `audit confidence → Low`.
+  #
+  # Scoped to checks.yml on purpose: build.yml does cache .build_dir and does
+  # publish a Release, so if this rule ever fires there it must stay visible.
+  # (It currently does not — verified with --persona=auditor.)  Suppressing one
+  # file's false positive is only worth it if the same rule keeps reporting
+  # elsewhere.
+  cache-poisoning:
+    ignore:
+      - checks.yml
