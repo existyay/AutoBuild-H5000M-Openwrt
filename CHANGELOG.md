@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.5](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.4...v1.4.5) (2026-12-09)
+
+
+### Bug Fixes
+
+* **accel:** eBPF 开关完全交给 Nikki-RS 自己的页面 ([#141](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/141)) ([90fba76](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/90fba764a073bb5efec22ed85758f83ef2e5db06))
+* **accel:** 删掉与上游重复的三个开关，BBR 交回上游 ([#140](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/140)) ([7fb62b6](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/7fb62b6cc415cb2e75a365ea6316937bddfa6715))
+* **feeds:** 2.1.0 编不出来期间先不构建 tuic-client ([#136](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/136)) ([0c1903a](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/0c1903a7a0e0bca6cd596caaeed6c74c2f7392a1))
+* **feeds:** 丢掉 tuic-client 那份对 2.x 已失效的补丁 ([#133](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/133)) ([3e5fb9b](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/3e5fb9b42d64123312e0c76ab4e01bc4a75e8942))
+* **feeds:** 让 tuic-client 2.x 的 bindgen 用目标 sysroot ([#135](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/135)) ([3b1ec4d](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/3b1ec4d1723d807e03bbb5893b7c543553d25ff1))
+* **patches:** 重做 TXWI 补丁，对 pin 与上游 main 同时适用 ([#142](https://github.com/existyay/AutoBuild-H5000M-Openwrt/issues/142)) ([c9bc066](https://github.com/existyay/AutoBuild-H5000M-Openwrt/commit/c9bc0661aeb1f10b1ea476625195acac6d0b3ed3))
+
 ## [1.4.4](https://github.com/existyay/AutoBuild-H5000M-Openwrt/compare/v1.4.3...v1.4.4) (2026-11-29)
 
 
