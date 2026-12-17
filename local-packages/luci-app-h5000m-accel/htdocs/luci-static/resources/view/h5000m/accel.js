@@ -59,7 +59,13 @@ return view.extend({
 
 				var ebpfKernelText;
 				if (d.ebpf_kernel === '1')
-					ebpfKernelText = '就绪（BPF 与 TC 模块可用）';
+					ebpfKernelText = '就绪（BPF、TC 与 veth 模块可用）';
+				else if (d.ebpf_veth === '0')
+					// ebpf_kernel is the AND of bpf, tc and veth; without this branch a
+					// missing veth was reported as "the kernel lacks BPF/TC", which sends
+					// the reader looking at the wrong config knob.  veth is not optional:
+					// the eBPF manager builds dae0 <-> dae0peer as a link pair first.
+					ebpfKernelText = '不可用 —— 缺 veth 模块（eBPF 管理器先建 dae0/dae0peer 链路对，缺它挂载会 EOPNOTSUPP）';
 				else
 					ebpfKernelText = '不可用 —— 内核缺少 BPF/TC eBPF 支持，Nikki-RS 的 eBPF 模式无法挂载';
 

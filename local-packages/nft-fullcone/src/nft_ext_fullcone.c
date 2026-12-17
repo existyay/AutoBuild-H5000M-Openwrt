@@ -129,7 +129,6 @@ static int nft_fullcone_validate(const struct nft_ctx *ctx, const struct nft_exp
 	if (err < 0)
 		return err;
 
-	// TODO: check hooks
 	return nft_chain_validate_hooks(ctx->chain, (1 << NF_INET_PRE_ROUTING) | (1 << NF_INET_POST_ROUTING));
 }
 
