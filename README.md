@@ -73,8 +73,14 @@ apk add luci-app-passwall
 ```
 
 可安装的包括 **PassWall、PassWall2、HomeProxy、MosDNS、Nikki-RS、Momo、NeKoBox、
-v2rayA、OpenClash、SSR-Plus** 以及各自的中文语言包。内核模块与固件同一次构建产出，
-所以 ABI 天然匹配，不必担心装不上。
+v2rayA、OpenClash、SSR-Plus** 以及各自的中文语言包。内核模块与**同一次构建**的
+固件 ABI 一致，所以刷入本次构建的固件后不必担心装不上。
+
+> **升级过内核版本后请刷新固件再装包。** 内置源指向本项目的 Pages，那里只放
+> **最近一次构建**的仓库。上游 pin 推进时可能改变内核 ABI（2026-12-17 的
+> `r0-b732200` 是第一次：`ac70249…` → `175ffe4…`），此时旧固件里的仓库地址指向的是
+> 新 ABI 的包，`apk add` 带内核依赖的包会得到 ABI 不匹配的错误（不是签名问题）。
+> 刷入与新仓库同批次的固件即可；具体 ABI 看 `BUILD-INFO.txt` 或设备上的 `uname -r`。
 
 代理面板运行需要的内核侧依赖已经**装进固件本身**，不需要用户再补：
 
