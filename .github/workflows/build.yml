@@ -358,7 +358,7 @@ jobs:
       # source mtimes are normalised: OpenWrt keys its stamps on a hash of path
       # plus mtime, so without that every stamp would miss on a fresh clone.
       - name: Install oras
-        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
 
       - name: Restore build cache from GitHub Packages
         id: buildcache
@@ -1957,7 +1957,7 @@ jobs:
           echo "index.html written ($(wc -c < apk-repo/index.html) bytes)"
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: apk-repo
           # 名字带上 run_attempt，因为 artifact 在同一个 run 里不能重名。
